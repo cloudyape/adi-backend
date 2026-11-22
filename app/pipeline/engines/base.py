@@ -16,6 +16,9 @@ class EngineResult:
     output_tokens: int = 0
     model: str | None = None
     warnings: list[str] = field(default_factory=list)
+    # Extra validation issues the engine knows about: (field, code, message, severity)
+    issues: list[tuple[str, str, str, str]] = field(default_factory=list)
+    extra: dict = field(default_factory=dict)  # engine-specific details kept in the audit trail
 
 
 class EngineUnavailable(RuntimeError):

@@ -39,9 +39,31 @@ class Settings(BaseSettings):
     azure_di_max_retries: int = 5  # on 429 / 5xx / dropped connections, with backoff
     azure_di_max_file_mb: float = 4.0  # F0 rejects files over 4 MB; S0 allows 500 MB
 
+    # --- Azure OpenAI (tier 4: LLM extraction for layouts the rules don't know) ---
+    aoai_endpoint: str | None = None  # https://<resource>.openai.azure.com
+    aoai_key: str | None = None
+    aoai_deployment: str | None = None  # your deployment name, e.g. gpt-4o or gpt-4.1
+    aoai_api_version: str = "2024-10-21"
+    aoai_requests_per_minute: int = 60
+    aoai_max_retries: int = 5
+    aoai_send_images: bool = True  # attach page images for scans / handwriting (vision-capable deployment)
+    aoai_max_images: int = 4
+    aoai_max_text_chars: int = 60000
+    aoai_max_output_tokens: int = 4000
+    # USD per million tokens. Placeholders: set from your Azure OpenAI pricing for the deployed model.
+    aoai_input_cost_per_mtok: float = 2.5
+    aoai_output_cost_per_mtok: float = 10.0
+
     # --- OCR / rendering ---
     tesseract_cmd: str | None = None  # autodetected on PATH when unset
     render_dpi: int = 200
+
+    # --- Job queue (durable, in the database) ---
+    worker_threads: int = 4  # documents processed in parallel per backend process; 0 = don't process here
+    job_max_attempts: int = 3  # retries for a document whose processing crashes
+    job_retry_base_seconds: float = 30  # backoff: 30s, 60s, 120s...
+    job_lease_seconds: int = 600  # a crashed worker's job is picked up again after this long
+    job_poll_seconds: float = 2.0
 
     # --- Orchestration thresholds ---
     accept_confidence: float = 0.85  # accept an engine's result at/above this validation score

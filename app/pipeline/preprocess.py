@@ -67,6 +67,7 @@ class DocumentContext:
     pages: list[PageInfo] = field(default_factory=list)
     ocr_available: bool = False
     _page_images: list[Image.Image] | None = None
+    cache: dict = field(default_factory=dict)  # shared between engines, e.g. Azure OCR text for the LLM
 
     # ---------- derived ----------
     @property

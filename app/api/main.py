@@ -28,6 +28,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    worker.start()
     worker.start_poller()
     yield
     worker.stop()
@@ -89,6 +90,12 @@ def _load(session: Session, doc_id: int) -> Document:
 @app.get("/api/health")
 def health() -> dict:
     return {"ok": True}
+
+
+@app.get("/api/queue")
+def queue() -> dict:
+    """Worker threads alive and jobs by status (queued / running / done / failed)."""
+    return worker.queue_stats()
 
 
 @app.get("/api/config")

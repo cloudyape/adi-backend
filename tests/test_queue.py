@@ -1,0 +1,74 @@
+"""Durable job queue: retries with backoff, crash recovery via expired leases, give-up marks the document failed."""
+from datetime import timedelta
+
+from app import worker
+from app.db import session_scope
+from app.models import Document, Job
+from app.schemas import DocStatus
+from app.service import store_document
+from tests.samples import invoice_pdf
+
+
+def new_doc(tag: bytes) -> int:
+    with session_scope() as s:
+        doc, _ = store_document(s, invoice_pdf() + tag, "queued.pdf", "application/pdf")
+        s.flush()
+        return doc.id
+
+
+def job_for(doc_id):
+    with session_scope() as s:
+        return s.query(Job).filter(Job.document_id == doc_id).order_by(Job.id.desc()).first()
+
+
+def test_enqueue_claim_and_finish():
+    doc_id = new_doc(b"\n%q1")
+    worker.enqueue(doc_id)
+    worker.enqueue(doc_id)  # already waiting: not queued twice
+    with session_scope() as s:
+        assert s.query(Job).filter(Job.document_id == doc_id).count() == 1
+    while worker.run_once():
+        pass
+    assert job_for(doc_id).status == "done"
+    with session_scope() as s:
+        assert s.get(Document, doc_id).status in (DocStatus.EXTRACTED, DocStatus.DUPLICATE)  # same invoice as other tests
+
+
+def test_crash_is_retried_then_gives_up(monkeypatch):
+    import app.service as service
+
+    doc_id = new_doc(b"\n%q2")
+    monkeypatch.setattr(service, "process_document", lambda *a, **k: (_ for _ in ()).throw(ConnectionError("db went away")))
+    monkeypatch.setattr(worker, "_now", lambda: worker.datetime.now(worker.timezone.utc) + timedelta(hours=1))
+    worker.enqueue(doc_id)
+    statuses = []
+    for _ in range(5):
+        claimed = worker.claim()
+        if claimed is None:
+            break
+        statuses.append(worker.run_job(*claimed))
+        # jump past the backoff
+        with session_scope() as s:
+            j = s.get(Job, claimed[0])
+            j.run_after = worker._now() - timedelta(seconds=1)
+    assert statuses == ["queued", "queued", "failed"]
+    with session_scope() as s:
+        doc = s.get(Document, doc_id)
+        assert doc.status == DocStatus.FAILED and "db went away" in doc.error and "gave up after 3" in doc.error
+
+
+def test_expired_lease_is_taken_over_and_unfinished_documents_recovered():
+    doc_id = new_doc(b"\n%q3")
+    worker.enqueue(doc_id)
+    first = worker.claim(worker="crashed-host:1")
+    assert first and first[1] == doc_id
+    assert worker.claim() is None or worker.claim()[1] != doc_id  # lease still held
+    with session_scope() as s:
+        s.get(Job, first[0]).locked_until = worker._now() - timedelta(seconds=1)  # the crashed worker never came back
+    again = worker.claim()
+    assert again[0] == first[0] and again[2] == 2
+    worker.run_job(*again)
+    assert job_for(doc_id).status == "done"
+
+    stuck = new_doc(b"\n%q4")  # stored but never queued, e.g. the process died right after upload
+    assert worker.recover() >= 1 and job_for(stuck).status == "queued"

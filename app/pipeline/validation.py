@@ -60,7 +60,8 @@ def _check_margin(check, where: str, amount: float | None, percent: float | None
               f"margin {amount:.2f} is not {percent}% of the price ({', '.join(f'{b:.2f}' for b in bases)})", "warning")
 
 
-def validate(doc: ExtractedDocument, engine_confidence: float = 0.5) -> ValidationReport:
+def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
+             extra: list[tuple[str, str, str, str]] | None = None) -> ValidationReport:
     tol = get_settings().amount_tolerance
     issues: list[Issue] = []
     checks = 0
@@ -173,6 +174,9 @@ def validate(doc: ExtractedDocument, engine_confidence: float = 0.5) -> Validati
         same_state = vg[:2] == bg[:2]
         check(bool(doc.cgst or doc.sgst) == same_state, "igst", "place_of_supply",
               "intra-state supply should use CGST+SGST; inter-state should use IGST", "warning")
+
+    for fld, code, msg, sev in extra or []:  # engine-reported problems, e.g. values not found in the source text
+        check(False, fld, code, msg, sev)
 
     penalty = sum(PENALTY[i.severity] for i in issues)
     validation_score = max(0.0, 1.0 - penalty)

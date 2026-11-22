@@ -200,6 +200,7 @@ class AzureReadRulesEngine(_AzureBase):
 
     def extract(self, ctx: DocumentContext, doc_type_hint: DocType | None = None) -> EngineResult:
         result = _client_or_unavailable(ctx, self.transport).analyze("prebuilt-read", ctx.raw_bytes)
+        ctx.cache["azure_text"] = result.row_text()
         er = _rules_over_text(ctx, result.row_text(), result.word_confidence(), doc_type_hint)
         er.cost_usd = round(result.pages * get_settings().azure_di_read_cost_per_page, 6)
         er.model = "prebuilt-read"
@@ -270,7 +271,7 @@ def map_invoice(result: AnalyzeResult, hint: DocType | None) -> tuple[ExtractedD
 
 class AzureInvoiceEngine(_AzureBase):
     name = "azure_invoice"
-    tier = 4
+    tier = 5
     features: list[str] = []
 
     def _price_per_page(self) -> float:
@@ -293,7 +294,7 @@ class AzureHighResFallback(AzureInvoiceEngine):
     """Last automatic resort: high-resolution OCR (small/handwritten text) plus everything earlier tiers found."""
 
     name = "azure_invoice_highres"
-    tier = 5
+    tier = 6
     features = ["ocrHighResolution"]
 
     def __init__(self, transport: httpx.BaseTransport | None = None):

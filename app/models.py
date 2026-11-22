@@ -223,3 +223,26 @@ class PriceEntry(Base):
     msrp: Mapped[float | None] = mapped_column(Float)
 
     price_file: Mapped[PriceFile] = relationship(back_populates="entries")
+
+
+class Job(Base):
+    """Durable work queue: one row per "process this document" request.
+
+    Workers claim a job by taking a time-limited lease, so a crash or restart never loses work: an
+    expired lease makes the job claimable again. Failed jobs are retried with backoff up to
+    `max_attempts`, then the document is marked failed with the last error.
+    """
+
+    __tablename__ = "jobs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    document_id: Mapped[int] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="queued", index=True)  # queued | running | done | failed
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3)
+    run_after: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    locked_by: Mapped[str | None] = mapped_column(String(128))
+    locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

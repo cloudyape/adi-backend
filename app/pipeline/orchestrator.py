@@ -3,8 +3,9 @@
     EASY       -> tier 1 rules on the text layer               (free)
     MEDIUM     -> tier 2 local Tesseract OCR + rules            (free)
                   tier 3 Azure DI prebuilt-read OCR + rules     (cheapest Azure call)
-    DIFFICULT  -> tier 4 Azure DI prebuilt-invoice              (fields + line items)
-    any failure-> next tier up ... tier 5 prebuilt-invoice + high-resolution OCR, merged with earlier attempts
+    DIFFICULT  -> tier 4 Azure OpenAI over the OCR text (+ page images for scans / handwriting)
+                  tier 5 Azure DI prebuilt-invoice              (fields + line items)
+    any failure-> next tier up ... tier 6 prebuilt-invoice + high-resolution OCR, merged with earlier attempts
     still failing -> best attempt goes to human review
 
 Pure logic, no database: returns every attempt so the caller can persist the audit trail.
@@ -18,6 +19,7 @@ from dataclasses import dataclass, field
 from app.config import get_settings
 from app.pipeline.engines.azure_di import AzureHighResFallback, AzureInvoiceEngine, AzureReadRulesEngine
 from app.pipeline.engines.base import Engine, EngineResult, EngineUnavailable
+from app.pipeline.engines.llm import AzureOpenAIEngine
 from app.pipeline.engines.rules import LocalOcrRulesEngine, RulesEngine
 from app.pipeline.derive import derive
 from app.pipeline.preprocess import DocumentContext
@@ -60,7 +62,8 @@ class Outcome:
 
 
 def default_ladder() -> list[Engine]:
-    return [RulesEngine(), LocalOcrRulesEngine(), AzureReadRulesEngine(), AzureInvoiceEngine(), AzureHighResFallback()]
+    return [RulesEngine(), LocalOcrRulesEngine(), AzureReadRulesEngine(), AzureOpenAIEngine(), AzureInvoiceEngine(),
+            AzureHighResFallback()]
 
 
 class Orchestrator:
@@ -94,7 +97,7 @@ class Orchestrator:
                     result.document.document_type = doc_type
                 result.warnings.extend(derive(result.document))
                 attempt.result = result
-                attempt.validation = validate(result.document, result.engine_confidence)
+                attempt.validation = validate(result.document, result.engine_confidence, result.issues)
             except EngineUnavailable as exc:
                 attempt.error, attempt.skipped = str(exc), True
             except Exception as exc:  # noqa: BLE001 - any engine failure means escalate

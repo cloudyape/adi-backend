@@ -1,37 +1,206 @@
-"""In-process background work: a small thread pool for document processing and an Outlook poller.
+"""Background processing on a durable, database-backed job queue, plus the Outlook poller.
 
-For higher volume, swap the executor for a real queue (Celery/RQ/Arq); `process_document` is
-idempotent per document, so the call sites don't change.
+Why a table and not an in-memory pool: an in-memory queue loses every pending document when the
+container restarts or crashes, and has no retries. Here:
+
+* `enqueue(doc_id)` writes a `jobs` row. Uploads, reprocess, Outlook ingestion and merged-PDF
+  splitting all go through it.
+* N worker threads claim jobs with a time-limited lease (row lock with SKIP LOCKED on PostgreSQL),
+  and a heartbeat extends the lease while a long job (a 300-page packet) runs.
+* A crash leaves the lease to expire and another worker picks the job up again.
+* A job that fails is retried with exponential backoff up to `ADI_JOB_MAX_ATTEMPTS`, then the
+  document is marked failed with the last error, so it shows in the table with a reason.
+* On startup, documents left in "received"/"processing" with no live job are re-queued.
+
+Several backend replicas can share the same PostgreSQL database; each claims different jobs.
 """
 from __future__ import annotations
 
 import logging
+import os
+import socket
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import or_, select
 
 from app.config import get_settings
+from app.db import engine as db_engine
 from app.db import session_scope
 
 log = logging.getLogger(__name__)
-_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="adi-worker")
 _stop = threading.Event()
+_wake = threading.Event()
+_claim_lock = threading.Lock()  # SQLite has no SKIP LOCKED: serialise claims within the process
+_threads: list[threading.Thread] = []
+WORKER_ID = f"{socket.gethostname()}:{os.getpid()}"
+ACTIVE = ("queued", "running")
 
 
-def _process(doc_id: int) -> None:
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _aware(dt: datetime | None) -> datetime | None:
+    return dt.replace(tzinfo=timezone.utc) if dt is not None and dt.tzinfo is None else dt
+
+
+def enqueue(doc_id: int, delay_seconds: float = 0) -> None:
+    """Queue a document for processing. A document already waiting in the queue isn't queued twice."""
+    from app.models import Job
+
+    with session_scope() as s:
+        waiting = s.scalar(select(Job).where(Job.document_id == doc_id, Job.status == "queued"))
+        if waiting is None:
+            s.add(Job(document_id=doc_id, max_attempts=get_settings().job_max_attempts,
+                      run_after=_now() + timedelta(seconds=delay_seconds)))
+    _wake.set()
+
+
+def claim(worker: str = WORKER_ID):
+    """Take the next runnable job (queued and due, or running with an expired lease). Returns (job_id, doc_id, attempt)."""
+    from app.models import Job
+
+    lease = timedelta(seconds=get_settings().job_lease_seconds)
+    with _claim_lock, session_scope() as s:
+        now = _now()
+        q = (select(Job).where(or_(Job.status == "queued", Job.status == "running"))
+             .where(or_(Job.status == "queued", Job.locked_until < now))
+             .where(Job.run_after <= now).order_by(Job.run_after, Job.id).limit(1))
+        if db_engine.dialect.name == "postgresql":
+            q = q.with_for_update(skip_locked=True)
+        job = s.scalar(q)
+        if job is None:
+            return None
+        if job.status == "running":
+            log.warning("job %s (document %s): lease held by %s expired; taking it over", job.id, job.document_id, job.locked_by)
+        job.status, job.locked_by, job.locked_until = "running", worker, now + lease
+        job.attempts += 1
+        return job.id, job.document_id, job.attempts
+
+
+def _heartbeat(job_id: int, done: threading.Event) -> None:
+    from app.models import Job
+
+    s = get_settings()
+    while not done.wait(max(5.0, s.job_lease_seconds / 3)):
+        try:
+            with session_scope() as session:
+                job = session.get(Job, job_id)
+                if job and job.status == "running":
+                    job.locked_until = _now() + timedelta(seconds=s.job_lease_seconds)
+        except Exception:  # noqa: BLE001
+            log.exception("heartbeat failed for job %s", job_id)
+
+
+def run_job(job_id: int, doc_id: int, attempt: int) -> str:
+    """Process one claimed job; returns the job's new status."""
+    from app.models import Document, Job
+    from app.schemas import DocStatus
     from app.service import process_document
 
+    done = threading.Event()
+    threading.Thread(target=_heartbeat, args=(job_id, done), daemon=True).start()
+    error = None
     try:
         with session_scope() as session:
             doc = process_document(session, doc_id, enqueue=enqueue)
-            log.info("document %s -> %s via %s ($%.4f)", doc_id, doc.status, doc.final_engine, doc.total_cost_usd)
+            if doc.status == DocStatus.FAILED:
+                error = doc.error or "processing failed"
+            else:
+                log.info("document %s -> %s via %s ($%.4f)", doc_id, doc.status, doc.final_engine, doc.total_cost_usd or 0)
+    except Exception as exc:  # noqa: BLE001 - database or infrastructure trouble: retry
+        log.exception("job %s for document %s crashed", job_id, doc_id)
+        error = f"{type(exc).__name__}: {exc}"
+    finally:
+        done.set()
+
+    with session_scope() as session:
+        job = session.get(Job, job_id)
+        doc = session.get(Document, doc_id)
+        if job is None:
+            return "gone"
+        job.locked_by = job.locked_until = None
+        if error is None:
+            job.status, job.last_error = "done", None
+        elif attempt < job.max_attempts:
+            wait = get_settings().job_retry_base_seconds * (2 ** (attempt - 1))
+            job.status, job.last_error, job.run_after = "queued", error, _now() + timedelta(seconds=wait)
+            if doc is not None:
+                doc.status = DocStatus.RECEIVED
+                doc.error = f"{error} (will retry in {wait:.0f}s: attempt {attempt + 1} of {job.max_attempts})"
+            _wake.set()
+        else:
+            job.status, job.last_error = "failed", error
+            if doc is not None:
+                doc.status = DocStatus.FAILED
+                doc.error = f"{error} (gave up after {attempt} attempts)"
+        return job.status
+
+
+def run_once() -> bool:
+    """Claim and run one job. Returns False when nothing was due."""
+    claimed = claim()
+    if claimed is None:
+        return False
+    run_job(*claimed)
+    return True
+
+
+def _loop() -> None:
+    while not _stop.is_set():
+        try:
+            if run_once():
+                continue
+        except Exception:  # noqa: BLE001 - e.g. database briefly unreachable
+            log.exception("worker loop error")
+        _wake.wait(get_settings().job_poll_seconds)
+        _wake.clear()
+
+
+def recover() -> int:
+    """Re-queue documents a crash left behind: still received/processing but with no live job."""
+    from app.models import Document, Job
+    from app.schemas import DocStatus
+
+    with session_scope() as s:
+        live = select(Job.document_id).where(Job.status.in_(ACTIVE))
+        stuck = s.scalars(select(Document.id).where(Document.status.in_([DocStatus.RECEIVED, DocStatus.PROCESSING]))
+                          .where(Document.id.not_in(live))).all()
+    for doc_id in stuck:
+        enqueue(doc_id)
+    if stuck:
+        log.warning("re-queued %s documents left unfinished by a previous run", len(stuck))
+    return len(stuck)
+
+
+def queue_stats() -> dict:
+    from sqlalchemy import func
+
+    from app.models import Job
+
+    with session_scope() as s:
+        rows = s.execute(select(Job.status, func.count()).group_by(Job.status)).all()
+    return {"workers": len([t for t in _threads if t.is_alive()]), "jobs": {k: v for k, v in rows}}
+
+
+def start() -> None:
+    n = get_settings().worker_threads
+    if n <= 0:
+        return
+    _stop.clear()
+    try:
+        recover()
     except Exception:  # noqa: BLE001
-        log.exception("worker failed for document %s", doc_id)
+        log.exception("could not re-queue unfinished documents")
+    for i in range(n):
+        t = threading.Thread(target=_loop, name=f"adi-worker-{i}", daemon=True)
+        t.start()
+        _threads.append(t)
+    log.info("%s workers started (%s)", n, WORKER_ID)
 
 
-def enqueue(doc_id: int) -> None:
-    _executor.submit(_process, doc_id)
-
-
+# ---------------- Outlook ----------------
 def run_ingestion_once() -> dict:
     from app.ingestion.service import ingest_new_messages
 
@@ -67,4 +236,4 @@ def start_poller() -> None:
 
 def stop() -> None:
     _stop.set()
-    _executor.shutdown(wait=False, cancel_futures=True)
+    _wake.set()
