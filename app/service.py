@@ -12,9 +12,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import (Document, Email, ExtractionAttempt, FinancialRecord, LineItemRow, PriceEntry, PriceFile,
+from app.models import (Dealer, Document, Email, ExtractionAttempt, FinancialRecord, LineItemRow, PriceEntry, PriceFile,
                         ReviewAction)
 from app.pricing import CostLookup, model_key, parse_price_file
+from app.pipeline.dealers import KnownDealer, digits, domains_in, letterhead_phones
+from app.pipeline.engines.us_quote import NOT_DEALER_SITES
 from app.pipeline import complexity as complexity_mod
 from app.pipeline.derive import apply_dealer_costs, derive
 from app.pipeline.identify import identify
@@ -82,7 +84,8 @@ def process_document(session: Session, doc_id: int, orchestrator: Orchestrator |
                 for child_id in children:
                     (enqueue or (lambda i: process_document(session, i, orchestrator)))(child_id)
                 return session.get(Document, doc_id)
-        ctx = analyze(Path(doc.storage_path), doc.mime_type, doc.filename, ocr_cache=doc.page_texts)
+        ctx = analyze(Path(doc.storage_path), doc.mime_type, doc.filename, ocr_cache=doc.page_texts,
+                      cache_is_azure=doc.text_source == "azure")
         doc.features = ctx.features()
 
         subject = doc.email.subject if doc.email else ""
@@ -98,6 +101,7 @@ def process_document(session: Session, doc_id: int, orchestrator: Orchestrator |
         doc.complexity, doc.complexity_score, doc.complexity_reasons = cx.level.value, cx.score, cx.reasons
 
         hint = ident.doc_type if ident.doc_type in FINANCIAL_TYPES else None
+        ctx.cache["dealers"] = known_dealers(session)
         outcome = (orchestrator or Orchestrator()).run(ctx, cx.level, hint)
 
         doc.attempts.clear()
@@ -164,8 +168,9 @@ def split_packet(session: Session, doc: Document) -> list[int]:
     pages = page_texts(path)
     segs = segment([t for t, _ in pages])
     if len(segs) < 2:
-        if any(src == "ocr" for _, src in pages):
-            doc.page_texts = [t if src == "ocr" else "" for t, src in pages]
+        if any(src in ("ocr", "azure") for _, src in pages):
+            doc.page_texts = [t if src in ("ocr", "azure") else "" for t, src in pages]
+            doc.text_source = "azure" if any(src == "azure" for _, src in pages) else "ocr"
         return []
 
     keep = {c.page_start: c for c in doc.children if c.status in (DocStatus.APPROVED, DocStatus.REJECTED)}
@@ -188,7 +193,8 @@ def split_packet(session: Session, doc: Document) -> list[int]:
                 parent=doc, email_id=doc.email_id, source=doc.source, filename=f"{stem} ({label}).pdf"[:500],
                 mime_type=PDF_MIME, sha256=hashlib.sha256(f"{doc.sha256}:{seg.start}-{seg.end}".encode()).hexdigest(),
                 page_start=seg.start, page_end=seg.end, status=DocStatus.RECEIVED,
-                page_texts=[t if pages[i - 1][1] == "ocr" else "" for t, i in zip(texts, seg.pages)],
+                page_texts=[t if pages[i - 1][1] in ("ocr", "azure") else "" for t, i in zip(texts, seg.pages)],
+                text_source="azure" if any(pages[i - 1][1] == "azure" for i in seg.pages) else None,
             )
             storage = get_settings().storage_dir
             storage.mkdir(parents=True, exist_ok=True)
@@ -290,6 +296,7 @@ def review(session: Session, doc_id: int, action: str, reviewer: str | None, com
     changes = None
     if corrected is not None:
         before = doc.record.data if doc.record else {}
+        _learn_alias(session, (before.get("vendor") or {}).get("name"), corrected.vendor.name)
         after = corrected.model_dump(mode="json")
         changes = {k: {"from": before.get(k), "to": v} for k, v in after.items() if before.get(k) != v}
         derive(corrected)  # reviewer typed one of margin amount / %: fill the other
@@ -308,6 +315,7 @@ def review(session: Session, doc_id: int, action: str, reviewer: str | None, com
             raise ValueError("cannot approve: " + "; ".join(missing))
         doc.status = DocStatus.APPROVED
         doc.record.verified, doc.record.verified_by = True, reviewer or "reviewer"
+        learn_dealer(session, doc)
         doc.record.verified_at = datetime.now(timezone.utc)
     elif action == "reject":
         doc.status = DocStatus.REJECTED
@@ -316,6 +324,43 @@ def review(session: Session, doc_id: int, action: str, reviewer: str | None, com
     session.add(ReviewAction(document=doc, action=action, reviewer=reviewer, comment=comment, changes=changes))
     session.commit()
     return doc
+
+
+# ---------- known dealers ----------
+def known_dealers(session: Session) -> list[KnownDealer]:
+    return [KnownDealer(d.name, list(d.phones or []), list(d.domains or []), list(d.aliases or []))
+            for d in session.scalars(select(Dealer))]
+
+
+def _learn_alias(session: Session, wrong: str | None, right: str | None) -> None:
+    """A reviewer changed the dealer from what we read ("MTC") to a known dealer: remember the spelling."""
+    if not wrong or not right or wrong.strip() == right.strip():
+        return
+    dealer = session.scalar(select(Dealer).where(Dealer.name == right.strip()))
+    if dealer is not None and wrong.strip() not in (dealer.aliases or []):
+        dealer.aliases = sorted({*(dealer.aliases or []), wrong.strip()})
+
+
+def learn_dealer(session: Session, doc: Document) -> Dealer | None:
+    """An approved quote teaches the dealer list: the dealer's name, letterhead phones and web domain."""
+    name = (doc.record.data.get("vendor") or {}).get("name") if doc.record else None
+    if not name:
+        return None
+    text = (doc.page_texts or [""])[0] if doc.page_texts else ""
+    if not text and doc.storage_path and doc.mime_type == PDF_MIME:
+        try:
+            text = page_texts(Path(doc.storage_path), ocr=False)[0][0]
+        except Exception:  # noqa: BLE001 - learning is best-effort
+            text = ""
+    full, _short = letterhead_phones(text)
+    phone = digits((doc.record.data.get("vendor") or {}).get("phone") or "")
+    dealer = session.scalar(select(Dealer).where(Dealer.name == name))
+    if dealer is None:
+        dealer = Dealer(name=name, phones=[], domains=[], aliases=[], source="learned")
+        session.add(dealer)
+    dealer.phones = sorted(set(dealer.phones or []) | full | ({phone} if len(phone) == 10 else set()))
+    dealer.domains = sorted(set(dealer.domains or []) | {d for d in domains_in(text[:3000]) if not NOT_DEALER_SITES.search(d)})
+    return dealer
 
 
 # ---------- dealer cost price files ----------

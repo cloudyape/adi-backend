@@ -27,6 +27,7 @@ def main() -> None:
     ap.add_argument("out", type=Path)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--keep", action="store_true", help="don't empty the database first")
+    ap.add_argument("--dealers", type=Path, help="JSON list of {name, phones, domains, aliases} to load as known dealers")
     args = ap.parse_args()
 
     os.environ["ADI_WORKER_THREADS"] = str(args.workers)
@@ -47,6 +48,13 @@ def main() -> None:
     from app.service import store_document
 
     init_db()
+    if args.dealers:
+        from app.models import Dealer
+
+        with session_scope() as s:
+            for d in json.loads(args.dealers.read_text()):
+                s.add(Dealer(name=d["name"], phones=d.get("phones", []), domains=d.get("domains", []),
+                             aliases=d.get("aliases", []), source="manual"))
     t0 = time.monotonic()
     with session_scope() as s:
         doc, _ = store_document(s, args.pdf.read_bytes(), args.pdf.name, "application/pdf")

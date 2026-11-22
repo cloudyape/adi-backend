@@ -342,8 +342,10 @@ def excel_text(path: Path) -> list[str]:
     return sheets
 
 
-def analyze(path: Path, mime_type: str, filename: str, ocr_cache: list[str] | None = None) -> DocumentContext:
-    """`ocr_cache`: per-page OCR text read earlier (when a merged PDF was split) so scans aren't OCR'd twice."""
+def analyze(path: Path, mime_type: str, filename: str, ocr_cache: list[str] | None = None,
+            cache_is_azure: bool = False) -> DocumentContext:
+    """`ocr_cache`: per-page OCR text read earlier (when a merged PDF was split) so scans aren't OCR'd twice.
+    `cache_is_azure`: that text came from Azure Read, so the Azure OCR tiers don't need to run again."""
     ctx = DocumentContext(path=path, mime_type=mime_type, filename=filename, ocr_available=_tesseract_available())
 
     if mime_type in EXCEL_MIMES:
@@ -385,6 +387,9 @@ def analyze(path: Path, mime_type: str, filename: str, ocr_cache: list[str] | No
             for p, cached in zip(ctx.pages, ocr_cache):
                 if p.text_source == "none" and cached and cached.strip():
                     p.text, p.text_source = cached, "ocr"
+                    if cache_is_azure:
+                        p.ocr_confidence = 95.0
+                        ctx.cache["text_from_azure"] = True
         if ctx.ocr_available and any(p.text_source == "none" for p in ctx.pages):
             images = ctx.page_images()
             for p in ctx.pages:

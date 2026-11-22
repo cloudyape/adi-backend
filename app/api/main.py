@@ -19,7 +19,7 @@ from app.ingestion.graph import GraphNotConfigured
 from app.models import Document, ExtractionAttempt, FinancialRecord
 from app.pipeline.preprocess import _tesseract_available
 from app.schemas import DocStatus, ExtractedDocument
-from app.models import PriceEntry, PriceFile
+from app.models import Dealer, PriceEntry, PriceFile
 from app.service import guess_mime, import_price_file, packet_summary, recompute_margins, review, store_document
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -269,6 +269,49 @@ def ingest_now() -> dict:
 def _pf(pf: PriceFile) -> dict:
     return {"id": pf.id, "filename": pf.filename, "uploaded_at": pf.uploaded_at, "uploaded_by": pf.uploaded_by,
             "active": pf.active, "row_count": pf.row_count, "warnings": pf.warnings or []}
+
+
+class DealerIn(BaseModel):
+    name: str
+    phones: list[str] = []
+    domains: list[str] = []
+    aliases: list[str] = []
+
+
+def _dealer_out(d: Dealer) -> dict:
+    return {"id": d.id, "name": d.name, "phones": d.phones, "domains": d.domains, "aliases": d.aliases, "source": d.source}
+
+
+@app.get("/api/dealers")
+def list_dealers(session: Session = Depends(get_session)) -> dict:
+    """Known dealers. Extraction maps letterhead phones / web domains / misspellings to these names."""
+    return {"items": [_dealer_out(d) for d in session.scalars(select(Dealer).order_by(Dealer.name))]}
+
+
+@app.put("/api/dealers")
+def upsert_dealer(body: DealerIn, session: Session = Depends(get_session)) -> dict:
+    """Create or update a dealer by name. Phones may be written any way: only digits are kept."""
+    import re as _re
+
+    d = session.scalar(select(Dealer).where(Dealer.name == body.name.strip()))
+    if d is None:
+        d = Dealer(name=body.name.strip(), phones=[], domains=[], aliases=[], source="manual")
+        session.add(d)
+    d.phones = sorted({_re.sub(r"\D", "", p) for p in body.phones if len(_re.sub(r"\D", "", p)) in (7, 10)})
+    d.domains = sorted({x.strip().lower().removeprefix("www.") for x in body.domains if x.strip()})
+    d.aliases = sorted({a.strip() for a in body.aliases if a.strip()})
+    session.commit()
+    return _dealer_out(d)
+
+
+@app.delete("/api/dealers/{dealer_id}")
+def delete_dealer(dealer_id: int, session: Session = Depends(get_session)) -> dict:
+    d = session.get(Dealer, dealer_id)
+    if d is None:
+        raise HTTPException(404, "dealer not found")
+    session.delete(d)
+    session.commit()
+    return {"deleted": dealer_id}
 
 
 @app.get("/api/price-files")

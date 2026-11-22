@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from app.pipeline.engines.rules import RulesEngine
+from app.pipeline.engines.rules import RulesEngine, dms_number
 from app.pipeline.engines.us_quote import money_values
 from app.schemas import DocType
 
@@ -75,6 +75,14 @@ def _marker(text: str) -> tuple[int, int | None] | None:
     return None
 
 
+def page_id(text: str) -> str | None:
+    """The document's own number on this page, if any."""
+    number = RulesEngine._doc_number(text, DocType.QUOTATION)
+    if number and sum(ch.isdigit() for ch in number) >= 4:
+        return number
+    return dms_number(text)
+
+
 def number_key(number: str | None) -> str | None:
     from app.service import number_key as nk
 
@@ -88,9 +96,8 @@ def signals(number: int, text: str) -> PageSignals:
     if s.blank:
         return s
     s.marker = _marker(text)
-    number = RulesEngine._doc_number(text, DocType.QUOTATION)
-    # OCR noise yields "numbers" like 93 or O21: too short to tell quotes apart
-    s.doc_number = number if number and sum(ch.isdigit() for ch in number) >= 4 else None
+    # OCR noise yields "numbers" like 93 or O21: too short to tell quotes apart, so page_id needs 4+ digits
+    s.doc_number = page_id(text)
     head = " ".join(lines[:4]).lower()
     s.header = {w for w in WORD.findall(head) if w not in STOP}
     s.phones = phones("\n".join(lines[:8]))
@@ -112,6 +119,17 @@ def phones(text: str) -> set[str]:
 def _same_number(key: str, keys: set[str]) -> bool:
     """OCR misreads one digit now and then (127266 vs 427266): one substitution still counts as the same number."""
     return any(key == k or (len(key) == len(k) >= 5 and sum(x != y for x, y in zip(key, k)) <= 1) for k in keys)
+
+
+def _header_repeat(a: PageSignals, b: PageSignals) -> bool:
+    """b's letterhead repeats a's (a reprinted letterhead, not a continuation page): the words of the first
+    lines match, ignoring a document title (INVOICE / QUOTE) that differs between the two documents."""
+    def head(text):
+        lines = [ln for ln in text.splitlines() if ln.strip()][:4]
+        words = {w for w in WORD.findall(" ".join(lines).lower()) if w not in STOP}
+        return {w for w in words if not TITLE.fullmatch(w)}
+    ha, hb = head(a.text), head(b.text)
+    return len(ha) >= 4 and len(hb) >= 4 and len(ha & hb) / len(ha | hb) >= 0.6
 
 
 def _similar(a: set[str], b: set[str]) -> bool:
@@ -154,16 +172,31 @@ def _boundary(cur: list[PageSignals], p: PageSignals) -> str | None:
         if x == 1:
             return "page 1 marker"
         prev_m = next((q.marker for q in reversed(cur) if q.marker), None)
-        if prev_m and (prev_m[1] == y or y is None) and prev_m[0] < x:
-            return None  # "page 2 of 3" after "page 1 of 3"
-        if not prev_m and x > 1 and (not p.doc_number or _same_number(number_key(p.doc_number), numbers) or not numbers):
+        clash = p.doc_number and numbers and not _same_number(number_key(p.doc_number), numbers)
+        if prev_m and (prev_m[1] == y or y is None) and prev_m[0] < x and not clash:
+            return None  # "page 2 of 3" after "page 1 of 3" (unless the page carries a clearly different number)
+        if not prev_m and x > 1 and p.doc_number and _same_number(number_key(p.doc_number), numbers):
             return None
     if p.doc_number and numbers:
-        if _same_number(number_key(p.doc_number), numbers):
+        key = number_key(p.doc_number)
+        if key in numbers:
+            return None
+        if _same_number(key, numbers):
+            # One digit off: usually an OCR misread of the same number, but two consecutive quotes can also be
+            # numbered 125061 / 125067. A reprinted letterhead with its own total means a new quote.
+            if total_seen and p.has_total and p.titled and _header_repeat(first, p):
+                return f"new number {p.doc_number} (close to the previous one) with its own total"
             return None
         return f"new number {p.doc_number}"
     if p.doc_number and not numbers and total_seen:
         return f"number {p.doc_number} after a completed quote"
+    if p.doc_number and not numbers and p.titled:
+        return f"number {p.doc_number} on a new titled page"
+    # The same dealer's letterhead and a document title printed again, with prices: the next document
+    # (a quote followed by its invoice). Page 2 of one quote rarely reprints both.
+    if (p.titled and p.money >= 2 and p.phones and p.phones & first.phones
+            and not p.marker and p.number - cur[-1].number == 1 and _header_repeat(first, p)):
+        return "same dealer's letterhead and title again"
     if prev.appendix and (p.titled or p.doc_number or p.money >= 2 or (
             p.money and not _similar(first.header, p.header))):
         return "new quote after terms pages"

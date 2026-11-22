@@ -29,14 +29,14 @@ DOC_NO_VALUE = r"\s*[:\-.]?\s*#?\s*([A-Z0-9][A-Z0-9/\-_.]{1,40})"
 
 TOTAL_PATTERNS = [
     ("total", r"(grand\s+total|total\s+amount\s+(payable|due)|amount\s+payable|net\s+payable|total\s+payable|invoice\s+total|balance\s+due|total\s+due)"),
-    ("subtotal", r"(sub[\s-]?total|taxable\s+(value|amount)|total\s+before\s+tax|net\s+amount|total\s+taxable)"),
+    ("subtotal", r"((?<!discount\s)(?<!discount)sub[\s-]?total|taxable\s+(value|amount)|total\s+before\s+tax|net\s+amount|total\s+taxable)"),
     ("cgst", r"\bcgst\b"),
     ("sgst", r"\b(sgst|utgst)\b"),
     ("igst", r"\bigst\b"),
     ("cess", r"\bcess\b"),
     ("tax_total", r"(total\s+tax|total\s+gst|tax\s+amount|\bvat\b|total\s+vat)"),
-    ("discount_total", r"\b(discount|less)\b"),
-    ("shipping", r"\b(shipping|freight|delivery\s+charges?|packing\s*(&|and)?\s*forwarding)\b"),
+    ("discount_total", r"\b(discount|less)\b(?!\s*(?:sub[\s-]*total|price|pricing))"),
+    ("shipping", r"\b(shipping|freight|delivery\s+charges?|packing\s*(&|and)?\s*forwarding)\b(?!\s*(?:address|to\b|via|method|date|instructions))"),
     ("round_off", r"\bround(ed)?[\s-]*off\b|\brounding\b"),
 ]
 HEADER_SYNONYMS = {
@@ -182,6 +182,27 @@ def clean_ocr_text(text: str) -> str:
     return re.sub(r"[ \t]{2,}", " ", text)
 
 
+# Numbers the quote parser doesn't look for, common on dealer-system forms:
+#   "Reference Number: 131757510", "Deal # 4471"
+LABELLED_ID = re.compile(r"\b(?:reference\s*(?:number|no\.?|#)|deal\s*(?:#|no\.?|number)|est(?:imate)?\.?\s*no\.?|"
+                         r"inv(?:oice)?\.?\s*no\.?)\s*[:#]?\s*([A-Z]{0,3}\d[A-Z0-9-]{3,})", re.I)
+#   a header row "Account No  Phone No  Inv No" with the values on the next line (Nelson / dealer DMS forms)
+COLUMN_ID = re.compile(r"\b(?:inv(?:oice)?|est(?:imate)?|quote|order|deal)\.?\s*(?:no|#)\b[^\n]*\n\s*([^\n]+)", re.I)
+
+
+def dms_number(text: str) -> str | None:
+    """Document numbers on dealer-system forms that the labelled-number patterns miss."""
+    m = LABELLED_ID.search(text)
+    if m and sum(ch.isdigit() for ch in m.group(1)) >= 4:
+        return m.group(1)
+    m = COLUMN_ID.search(text)
+    if m:  # last token of the value row: E05755, Q00059
+        tokens = [t for t in re.split(r"[\s|]+", m.group(1)) if re.fullmatch(r"[A-Z]{0,2}\d{4,}", t)]
+        if tokens and not re.fullmatch(r"\d{10}", tokens[-1]):  # not the phone column
+            return tokens[-1]
+    return None
+
+
 class RulesEngine:
     name = "rules"
     tier = 1
@@ -197,7 +218,7 @@ class RulesEngine:
         us = us_quote.is_us(text)
         dayfirst = not us  # US documents write dates month-first (02/11/2026 = Feb 11)
 
-        doc.document_number = self._doc_number(text, doc.document_type)
+        doc.document_number = self._doc_number(text, doc.document_type) or dms_number(text)
         date_text = re.sub(r"(expir\w*|valid\w*|due|delivery|inquiry|ship(?:ping)?|order|printed|birth)\s*date", "_", text, flags=re.I)
         doc.document_date = self._labeled_date(
             date_text, r"(?:invoice|quotation|quote|bill|document|issue|effective)?\s*(?:date(?:d)?(?:\s+issued)?|issued)", dayfirst)
@@ -205,6 +226,8 @@ class RulesEngine:
         doc.valid_until = self._labeled_date(
             text, r"(?:(?:quote\s+)?valid\s*(?:until|till|upto|up\s+to|through|thru)|validity|expiry\s+date|expiration\s+date|"
                   r"expires(?:\s+on)?|good\s+(?:through|until))", dayfirst)
+        if doc.document_date is None:
+            doc.document_date = self._unlabelled_date(lines, dayfirst)
         if doc.due_date == doc.document_date and not re.search(r"due", text, re.I):
             doc.due_date = None
         m = re.search(r"(?:p\.?o\.?|purchase\s+order)\s*(?:no\.?|number|#)\s*[:\-]?\s*([A-Z0-9/\-]{2,30})", text, re.I)
@@ -289,8 +312,22 @@ class RulesEngine:
     def _labeled_date(text: str, label: str, dayfirst: bool = True) -> str | None:
         weekday = r"(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?,?\s+)?"
         for m in re.finditer(r"\b" + label + r"\s*[:\-]?\s*" + weekday + DATE_TOKEN, text, re.I):
-            if (d := parse_date(m.group(1), dayfirst=dayfirst)) is not None:
+            if (d := parse_date(m.group(1), dayfirst=dayfirst) or parse_date(m.group(1), dayfirst=not dayfirst)) is not None:
                 return d
+        return None
+
+    @staticmethod
+    def _unlabelled_date(lines: list[str], dayfirst: bool) -> str | None:
+        """No "Date:" label: dealer-system forms print the date under a "Date | Time | Page" header, or just at
+        the top. Take the first date near the top that isn't an expiry / birth / payment date."""
+        skip = re.compile(r"(expir|valid|due|birth|dob|deliver|payment|interest|contract|maturity|warranty|serial|exp\.)", re.I)
+        for i, line in enumerate(lines[:30]):
+            if skip.search(line) or (i and skip.search(lines[i - 1]) and not re.search(r"\bdate\b", lines[i - 1], re.I)):
+                continue
+            for m in re.finditer(DATE_TOKEN, line):
+                d = parse_date(m.group(1), dayfirst=dayfirst) or parse_date(m.group(1), dayfirst=not dayfirst)
+                if d and "2000" <= d[:4] <= "2099":
+                    return d
         return None
 
     @staticmethod

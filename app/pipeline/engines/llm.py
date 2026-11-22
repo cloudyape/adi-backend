@@ -67,6 +67,7 @@ SCHEMA = _obj({
     "total": _n("number"),
     "total_label": _n("string"),
     "notes": _n("string"),
+    "other_documents": {"type": "boolean"},
     "confidence": {"type": "number"},
     "problems": {"type": "array", "items": {"type": "string"}},
 })
@@ -92,6 +93,10 @@ Return JSON matching the schema. Rules:
 - Never invent values. Use null when a value is missing or unreadable. Numbers are plain numbers (99623.0).
 - document_kind: quote, sales_order, invoice, bill_of_sale, purchase_order, finance (finance calculator/contract),
   credit_application, warranty, terms (terms & conditions), other.
+- other_documents = true when these pages hold more than one separate document: another quote/invoice/order for a
+  different customer, machine or date, or an unrelated form (finance contract, credit application, freight invoice).
+  Extract only the FIRST document then. Terms & conditions, spec sheets, trade-in sheets, finance calculators and
+  page 2+ of the same quote are part of the document, not other documents.
 - confidence = your honest 0-1 confidence that dealer, number, date, model, base price, options and total are all correct.
 - problems = short notes on anything uncertain (handwriting, two candidate totals, totals that do not add up)."""
 
@@ -127,7 +132,10 @@ class AzureOpenAIClient:
         s = get_settings()
         if not (s.aoai_endpoint and s.aoai_key and s.aoai_deployment):
             raise EngineUnavailable("set ADI_AOAI_ENDPOINT, ADI_AOAI_KEY and ADI_AOAI_DEPLOYMENT")
-        self.url = (f"{s.aoai_endpoint.rstrip('/')}/openai/deployments/{s.aoai_deployment}/chat/completions")
+        # Accept the endpoint as the portal shows it: https://x.openai.azure.com/, https://x.services.ai.azure.com/,
+        # or Foundry's https://x.services.ai.azure.com/openai/v1
+        base = re.sub(r"/openai(?:/v1)?/?$", "", s.aoai_endpoint.strip().rstrip("/"))
+        self.url = f"{base}/openai/deployments/{s.aoai_deployment.strip()}/chat/completions"
         self.params = {"api-version": s.aoai_api_version}
         self.headers = {"api-key": s.aoai_key}
         self.retries = s.aoai_max_retries
@@ -311,5 +319,10 @@ class AzureOpenAIEngine:
                           warnings=[f"model: {p}" for p in problems] + [f"not grounded: {p}" for p in ungrounded])
         er.issues = [("total" if "total" in p else "line_items" if "base price" in p else "document_number",
                       "not_grounded", p, "error") for p in ungrounded]
+        if data.get("other_documents"):
+            er.issues.append(("document", "several_documents",
+                              "these pages seem to hold more than one document: check how the PDF was split", "error"))
+        if data.get("document_kind") in ("finance", "credit_application", "warranty", "terms", "other"):
+            er.issues.append(("document_type", "not_a_quote", f"looks like a {data['document_kind'].replace('_', ' ')}, not a quote", "critical"))
         er.extra = {"document_kind": data.get("document_kind"), "images_sent": images, "total_label": data.get("total_label")}
         return er

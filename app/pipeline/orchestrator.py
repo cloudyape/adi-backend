@@ -21,9 +21,10 @@ from app.pipeline.engines.azure_di import AzureHighResFallback, AzureInvoiceEngi
 from app.pipeline.engines.base import Engine, EngineResult, EngineUnavailable
 from app.pipeline.engines.llm import AzureOpenAIEngine
 from app.pipeline.engines.rules import LocalOcrRulesEngine, RulesEngine
+from app.pipeline import dealers as dealer_registry
 from app.pipeline.derive import derive
 from app.pipeline.preprocess import DocumentContext
-from app.pipeline.validation import ValidationReport, validate
+from app.pipeline.validation import Issue, ValidationReport, validate
 from app.schemas import Complexity, DocType
 
 log = logging.getLogger(__name__)
@@ -66,6 +67,10 @@ def default_ladder() -> list[Engine]:
             AzureHighResFallback()]
 
 
+def _key(number: str) -> str:
+    return "".join(ch for ch in number.upper() if ch.isalnum())
+
+
 class Orchestrator:
     def __init__(self, ladder: list[Engine] | None = None):
         self.ladder = sorted(ladder or default_ladder(), key=lambda e: e.tier)
@@ -76,9 +81,16 @@ class Orchestrator:
         # A doc with no text at all can't be handled by the rules engine regardless of score.
         if start == 1 and not ctx.has_usable_text:
             start = 2
+        reuse_azure = bool(ctx.cache.get("text_from_azure"))
+        if reuse_azure:
+            # The pages were already read by Azure when the packet was split: run the rules on that text and
+            # go straight to the LLM; local OCR and a second Azure Read would only re-read the same pages.
+            start = 1
+            ctx.cache.setdefault("azure_text", ctx.text)
         outcome = Outcome()
 
-        for engine in (e for e in self.ladder if e.tier >= start):
+        skip = {"local_ocr", "azure_read"} if reuse_azure else set()
+        for engine in (e for e in self.ladder if e.tier >= start and e.name not in skip):
             if outcome.total_cost >= settings.max_cost_per_document_usd:
                 log.warning("cost cap reached for %s, stopping escalation", ctx.filename)
                 break
@@ -89,21 +101,7 @@ class Orchestrator:
                 ranked = sorted((a for a in outcome.attempts if a.result), key=lambda a: a.score, reverse=True)
                 engine.previous_results = [a.result.document for a in ranked]
 
-            t0 = time.monotonic()
-            attempt = Attempt(engine.name, engine.tier, 0)
-            try:
-                result = engine.extract(ctx, doc_type)
-                if doc_type and result.document.document_type == DocType.OTHER:
-                    result.document.document_type = doc_type
-                result.warnings.extend(derive(result.document))
-                attempt.result = result
-                attempt.validation = validate(result.document, result.engine_confidence, result.issues)
-            except EngineUnavailable as exc:
-                attempt.error, attempt.skipped = str(exc), True
-            except Exception as exc:  # noqa: BLE001 - any engine failure means escalate
-                log.exception("engine %s failed on %s", engine.name, ctx.filename)
-                attempt.error = f"{type(exc).__name__}: {exc}"
-            attempt.duration_ms = int((time.monotonic() - t0) * 1000)
+            attempt = self._attempt(engine, ctx, doc_type)
             outcome.attempts.append(attempt)
 
             if attempt.validation and (outcome.best is None or attempt.score > outcome.best.score):
@@ -112,4 +110,60 @@ class Orchestrator:
                 outcome.accepted = True
                 outcome.best = attempt
                 break
+        if outcome.accepted:
+            self._cross_check(ctx, doc_type, outcome)
         return outcome
+
+    def _cross_check(self, ctx: DocumentContext, doc_type: DocType | None, outcome: Outcome) -> None:
+        """Second opinion before auto-accepting a multi-page result from the rules / OCR tiers.
+
+        Multi-page segments are where a missed split hides: the rules read the first document's numbers,
+        they add up, and the merged pages pass validation. The LLM reads the whole thing; if it disagrees
+        on the total or the quote number, or says the pages hold several documents, a person checks it.
+        """
+        settings = get_settings()
+        best = outcome.best
+        if (settings.cross_check_min_pages <= 0 or ctx.page_count < settings.cross_check_min_pages
+                or best.engine == AzureOpenAIEngine.name):
+            return
+        llm = next((e for e in self.ladder if e.name == AzureOpenAIEngine.name), None)
+        if llm is None or not llm.available() or outcome.total_cost >= settings.max_cost_per_document_usd:
+            return
+        check = self._attempt(llm, ctx, doc_type)
+        check.error = ("cross-check; " + check.error) if check.error else "cross-check"
+        outcome.attempts.append(check)
+        if check.result is None:
+            return  # the second opinion failed to run: keep the first result rather than block on an outage
+        mine, theirs = best.result.document, check.result.document
+        problems = [i.message for i in check.validation.issues if i.code in ("several_documents", "not_a_quote")]
+        if mine.total is not None and theirs.total is not None and abs(mine.total - theirs.total) > settings.amount_tolerance:
+            problems.append(f"engines disagree on the total: {best.engine} read {mine.total:,.2f}, "
+                            f"{check.engine} read {theirs.total:,.2f}")
+        if mine.document_number and theirs.document_number and _key(mine.document_number) != _key(theirs.document_number):
+            problems.append(f"engines disagree on the quote number: {mine.document_number} vs {theirs.document_number}")
+        if problems:
+            outcome.accepted = False
+            best.validation.passed = False
+            best.validation.issues.extend(Issue("cross_check", "disagreement", p, "error") for p in problems)
+
+    def _attempt(self, engine: Engine, ctx: DocumentContext, doc_type: DocType | None) -> Attempt:
+        t0 = time.monotonic()
+        attempt = Attempt(engine.name, engine.tier, 0)
+        try:
+            result = engine.extract(ctx, doc_type)
+            if doc_type and result.document.document_type == DocType.OTHER:
+                result.document.document_type = doc_type
+            if ctx.cache.get("dealers"):  # known-dealer list: fix logo / OCR-mangled dealer names
+                first = ctx.cache.get("azure_text") or (ctx.pages[0].text if ctx.pages else "")
+                if note := dealer_registry.apply(result.document, ctx.cache["dealers"], first):
+                    result.warnings.append(note)
+            result.warnings.extend(derive(result.document))
+            attempt.result = result
+            attempt.validation = validate(result.document, result.engine_confidence, result.issues)
+        except EngineUnavailable as exc:
+            attempt.error, attempt.skipped = str(exc), True
+        except Exception as exc:  # noqa: BLE001 - any engine failure means escalate
+            log.exception("engine %s failed on %s", engine.name, ctx.filename)
+            attempt.error = f"{type(exc).__name__}: {exc}"
+        attempt.duration_ms = int((time.monotonic() - t0) * 1000)
+        return attempt

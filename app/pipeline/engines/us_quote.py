@@ -29,7 +29,9 @@ QTY_BEFORE_MONEY = re.compile(r"(?<![\d$.,])(\d{1,3})(?:\.\d{1,4})?\s+(?:[YN]\s+
 FEE = re.compile(r"\b(doc(?:ument(?:ation)?)?\.?\s*fee|doc/setup|title\s*(?:fee|tax)?|ucc\b|cit\b|processing\s+fee|temp\s+tag|"
                  r"filing\s+fee|setup\s+fee|delivery(?:\s+charge)?|freight|registration|admin(?:istrative)?\s+fee|credit\s+card\s+fee|[a-z]+\s+fee)", re.I)
 TRADE = re.compile(r"(?<!/)\b(trade[\s-]?in(?!\s+totals?:\s*\$0)|trade\s+(?:allowance|offer|value)|net\s+trade|less\s+lien)\b|^\s*used\b", re.I)
-INCENTIVE = re.compile(r"\b(incentive|rebate|[a-z]+\s+discount|discount\b(?!\s+net)|manufacturer\s+credit|mfg\s+credit)", re.I)
+# "Discount Subtotal" / "Customer Discount Price" are column and summary labels, not a deduction
+INCENTIVE = re.compile(r"\b(total\s*adjustments?|incentive|rebate|(?:[a-z]+\s+)?discount\b(?!\s*(?:net|sub[\s-]*total|price|total|pricing))|"
+                       r"manufacturer\s+credit|mfg\s+credit)", re.I)
 FINANCE = re.compile(r"\b(months?|apr|rate|payment|financ|down\s+payment|deposit|money\s+down|term|insurance|ktac|blended|monthly)\b|%,", re.I)
 TOTALISH = re.compile(r"(sub[\s-]?total|total|amount\s*due|net\s*due|balance\s*due|\btax|summary\s*of\s*charges)", re.I)
 SECTION_END = re.compile(r"^\s*(cash\s*details|purchase\s*options|quote\s*summary|finance\s*pricing|summary\s*of\s*charges|"
@@ -42,6 +44,11 @@ NOISE_OPTION = re.compile(r"^(s/n|serial|engine:|stock|vin\b|\(sn:|sn:|hours?:|y
                           r"customer|dealer|thank|subject|price|pricing|this\s+quote|quote\s+valid|all\s+prices|note|remark|"
                           r"plus\s+applicable|miscellaneous|tax|---|=)", re.I)
 LEGAL = re.compile(r"\b(subject to|warrant(y|ies) (is|are)|liabilit|hereby|agreement|acknowledge|terms and conditions)\b", re.I)
+
+
+LIST_THEN_CUSTOMER = re.compile(
+    r"\b(?:unit|list|retail)\s*price.{0,40}(?:customer|discount(?:ed)?|sale\s*price|your\s*price|net\s*price)"
+    r"|\blist\b.{0,20}\bcustomer\b", re.I)
 
 
 def is_us(text: str) -> bool:
@@ -97,6 +104,9 @@ class USParse:
 def parse_items(lines: list[str]) -> USParse:
     out = USParse()
     has_msrp = any(re.search(r"\bmsrp\b", ln, re.I) for ln in lines)
+    # Columns "list price" then "customer / discount / sale price": the customer pays the second one.
+    # e.g. "UNIT PRICE | UNIT CUSTOMER DISCOUNT PRICE | TOTAL CUSTOMER DISCOUNT PRICE", "$ List | Customer Cost"
+    two_price = any(LIST_THEN_CUSTOMER.search(ln) for ln in lines)
     current: LineItem | None = None
     pending: list[str] = []  # unpriced text since the last priced line
     needs_desc: LineItem | OptionItem | None = None
@@ -149,8 +159,11 @@ def parse_items(lines: list[str]) -> USParse:
             qty = float(qty_m.group(1)) if qty_m and 0 < int(qty_m.group(1)) <= 50 else 1.0
             pos = [v for v in vals if v > 0] or vals
             msrp = None
-            if has_msrp and len(pos) >= 3:
+            if (has_msrp or two_price) and len(pos) >= 3:
                 msrp, unit, amount = pos[0], pos[1], pos[2]
+            elif two_price and len(pos) == 2 and pos[1] <= pos[0]:
+                msrp, unit = pos[0], pos[1]
+                amount = round(unit * qty, 2)
             else:
                 unit = pos[0]
                 amount = pos[1] if len(pos) >= 2 and abs(pos[1] - qty * unit) <= 1 else round(unit * qty, 2)
@@ -245,16 +258,23 @@ def parse_charges(lines: list[str]) -> dict:
                 seen[(kind, re.sub(r"\W+", "", m.group(0).lower()), round(abs(vals[0]), 2))] = abs(vals[0])
             break
     out = {"fees": 0.0, "trade_in": 0.0, "incentives": 0.0}
+    # "Total Adjustments: ($2,800.00)" sums the discount lines above it: use it instead of adding them again
+    adj = [v for (kind, label, _a), v in seen.items() if kind == "incentives" and label.startswith("totaladjustment")]
+    if adj:
+        seen = {k: v for k, v in seen.items() if k[0] != "incentives"}
+        out["incentives"] = adj[0]
     for (kind, _label, _amount), v in seen.items():
         out[kind] = round(out[kind] + v, 2)
     return out
 
 
 TOTAL_LABELS = {  # field -> label patterns in priority order (most specific first); first pattern with a hit wins
-    "total": [r"invoice\s+total", r"quote\s+total", r"total\s+net\s+sale\s+price", r"grand\s+total", r"finance\s+subtotal",
-              r"cash\s*sub-?\s?total", r"total\s+amount(?!\s+financed)", r"total\s+due", r"\$[\d,.]+\s+total\s*$",
+    "total": [r"invoice\s+total", r"quote\s+total", r"sales\s*order\s*total", r"total\s*sale\b(?!\s*price)", r"total\s+net\s+sale\s+price", r"grand\s*total",
+              # the deal price before down payment / payoff (TOTAL AMOUNT DUE on these forms is after them)
+              r"total\s*cash\s*price", r"total\s*delivered\s*price", r"finance\s+subtotal",
+              r"cash\s*sub-?\s?total", r"total\s*amount(?!\s*financed)", r"total\s*due", r"\$[\d,.]+\s+total\s*$",
               r"\btotal\s*:(?=\s*\$)", r"^\s*total(?=\s*\$)"],
-    "subtotal": [r"(?<!finance\s)(?<!cash\s)(?<!cash)\bsub[\s-]?total(?!\s+of)", r"\$[\d,.]+\s+subtotal\s*$", r"total\s*selling\s*price",
+    "subtotal": [r"(?<!finance\s)(?<!cash\s)(?<!cash)(?<!discount\s)\bsub[\s-]?total(?!\s+of)", r"\$[\d,.]+\s+subtotal\s*$", r"total\s*selling\s*price",
                  r"kubota\s+total\s+sale\s+price", r"total\s+sale\s+price", r"equipment\s*total", r"total\s+equipment\s+price"],
     "tax_total": [r"total\s+tax", r"\$[\d,.]+\s+sales\s+tax\s*$", r"sales\s+tax", r"net\s+taxes(?:\s+due)?", r"state\s+tax",
                   r"\btax\s*:", r"^\s*tax\b"],
@@ -276,6 +296,16 @@ def parse_totals(lines: list[str]) -> dict:
     return found
 
 
+def _next_amount(lines: list[str], line: str) -> float | None:
+    i = lines.index(line)
+    if i + 1 < len(lines):
+        nxt = lines[i + 1].strip()
+        vals = money_values(nxt)
+        if len(vals) == 1 and not re.search(r"[A-Za-z]{3}", nxt):
+            return vals[0]
+    return None
+
+
 def _first_value(lines: list[str], pat: str, fld: str) -> float | None:
     for line in lines:
         m = re.search(pat, line, re.I)
@@ -290,6 +320,8 @@ def _first_value(lines: list[str], pat: str, fld: str) -> float | None:
             v = after[-1] if fld == "tax_total" and len(after) > 1 and after[0] < 1 else after[0]  # "$0.06 $4,248.00"
         elif plain:  # "Quote Total: 81470.00" (no currency symbol)
             v = float(plain.group(1).replace(",", ""))
+        elif fld == "total" and not re.search(r"\d", line[m.end():]) and (nxt := _next_amount(lines, line)):
+            v = nxt  # "Total Sale -" with the amount alone on the next line
         else:
             continue
         if v and v > 0:

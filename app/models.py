@@ -40,7 +40,8 @@ class Document(Base):
     parent_id: Mapped[int | None] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), index=True)
     page_start: Mapped[int | None] = mapped_column(Integer)
     page_end: Mapped[int | None] = mapped_column(Integer)
-    page_texts: Mapped[list | None] = mapped_column(JSONType)  # OCR text already read while splitting (reused)
+    page_texts: Mapped[list | None] = mapped_column(JSONType)
+    text_source: Mapped[str | None] = mapped_column(String(16))  # where page_texts came from: azure | ocr  # OCR text already read while splitting (reused)
     source: Mapped[str] = mapped_column(String(32), default="email")  # email | email_body | upload
     filename: Mapped[str] = mapped_column(String(512))
     mime_type: Mapped[str] = mapped_column(String(128))
@@ -246,3 +247,38 @@ class Job(Base):
     last_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class Dealer(Base):
+    """A known dealership. Extraction maps whatever the letterhead OCR'd to (a logo's web domain, a phone
+    number, "Floridacoastea") onto the dealer's proper name. Grows by itself from approved reviews."""
+
+    __tablename__ = "dealers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(256), unique=True)
+    phones: Mapped[list] = mapped_column(JSONType, default=list)  # digits only, 10 or 7 digits
+    domains: Mapped[list] = mapped_column(JSONType, default=list)  # e.g. floridacoasteq.com
+    aliases: Mapped[list] = mapped_column(JSONType, default=list)  # other spellings seen on documents
+    source: Mapped[str] = mapped_column(String(16), default="manual")  # manual | learned
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+# ---- safety net: never let an over-long extracted value crash a save ----
+def _clip_strings(_mapper, _connection, target) -> None:
+    """Engines sometimes return a long product code or a paragraph where a short field is expected. A value
+    longer than its VARCHAR column would make PostgreSQL reject the whole record (SQLite silently accepts it),
+    so clip to the column size; the full value stays in the record's JSON `data`."""
+    for col in target.__table__.columns:
+        length = getattr(col.type, "length", None)
+        if not length or not isinstance(col.type, String):
+            continue
+        value = getattr(target, col.key, None)
+        if isinstance(value, str) and len(value) > length:
+            setattr(target, col.key, value[:length])
+
+
+from sqlalchemy import event  # noqa: E402
+
+event.listen(Base, "before_insert", _clip_strings, propagate=True)
+event.listen(Base, "before_update", _clip_strings, propagate=True)

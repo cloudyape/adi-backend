@@ -44,6 +44,11 @@ class AnalyzeResult:
         Azure's `content` is in reading order, which separates a "Grand Total" label from its value
         in multi-column layouts. Falls back to `content` when words have no polygons.
         """
+        out = [t for t in self.page_row_texts() if t]
+        return "\n".join(out) if out else self.content
+
+    def page_row_texts(self) -> list[str]:
+        """row_text for each page separately ("" for a page with no words)."""
         out = []
         for page in self.raw.get("pages", []):
             data = {"text": [], "top": [], "left": [], "height": []}
@@ -56,9 +61,8 @@ class AnalyzeResult:
                 data["top"].append(min(ys))
                 data["left"].append(min(xs))
                 data["height"].append(max(ys) - min(ys))
-            if data["text"]:
-                out.append(_rows_from_words(data))
-        return "\n".join(out) if out else self.content
+            out.append(_rows_from_words(data) if data["text"] else "")
+        return out
 
     def word_confidence(self) -> float | None:
         confs = [w["confidence"] for p in self.raw.get("pages", []) for w in p.get("words", []) if "confidence" in w]

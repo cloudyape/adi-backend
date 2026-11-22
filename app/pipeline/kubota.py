@@ -21,15 +21,31 @@ PRINTED_SERIES = re.compile(r"\b([A-Z]{1,3}) Series\s+([A-Z]{1,4}-?\d[A-Z0-9-]*)
 NOT_A_MACHINE = re.compile(r"^(K\d{4}|DCU\d|S\d{4}|AP-)")
 
 
+OCR_DIGITS = str.maketrans({"S": "5", "O": "0", "I": "1", "l": "1", "B": "8"})
+OCR_MODEL = re.compile(r"\b(SVL|SSV|SCL|KX|R|MX|LX|BX|RTV)-?([0-9SOIlB]{2,4})(?=[A-Z0-9-]*\b)")
+
+
 def normalize(text: str) -> str:
     """Unicode hyphens/dashes in model numbers ("SVL75‐3") -> ASCII hyphen."""
     return re.sub(r"[‐‑‒–—]", "-", text)
 
 
+def repair_models(text: str) -> str:
+    """OCR letters in a model's digits back to digits (RS40R41 -> R540R41) when the run already has a digit."""
+
+    def fix(m: re.Match) -> str:
+        run = m.group(2)
+        if not any(ch.isdigit() for ch in run) or run.isdigit():
+            return m.group(0)
+        return m.group(0).replace(run, run.translate(OCR_DIGITS), 1)
+
+    return OCR_MODEL.sub(fix, text)
+
+
 def machine_models(text: str) -> list[str]:
     """Distinct machine model numbers in order of appearance, longest variant kept."""
     found: list[str] = []
-    for m in MACHINE_MODEL.finditer(normalize(text).upper()):
+    for m in MACHINE_MODEL.finditer(repair_models(normalize(text)).upper()):
         model = m.group(0)
         prefix, digits = m.group(1), m.group(2)
         run = re.match(r"\d+", model[len(prefix):].lstrip("-")).group(0)

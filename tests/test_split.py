@@ -53,6 +53,26 @@ def test_handwritten_form_from_another_dealer_after_a_complete_quote():
     assert ranges([typed, page2]) == [(1, 2)]
 
 
+def test_dms_forms_numbers_in_columns_and_reprinted_letterheads():
+    """Dealer-system forms: the number sits under an "Inv No" column header, the letterhead repeats on
+    every document, and a page-number marker like "(0) 7 of 20" isn't a reason to keep pages together."""
+    def dms(no, page):
+        return (f"WWW.EXAMPLETRACTOR.COM\nMAILING ADDRESS PHYSICAL ADDRESS\nPHONE: (555) 010-2148\nPage {page} of 20\n"
+                f"Account No Phone No Inv No\nSMITH001 5550100000 {no}\nKUBOTA BX2380 $20,000.00\nTOTAL $21,400.00")
+    assert ranges([dms("E05755", 1), dms("Q00059", 7)]) == [(1, 1), (2, 2)]
+
+    # Same dealer: a quote, then its invoice with the same letterhead and a title line
+    quote = "Example Equipment\n1 Example Hwy\nSpringfield, NC 28425\n(555) 010-5134\nKubota SVL97 $87,900.00 $85,000.00"
+    invoice = "Example Equipment\nINVOICE\n1 Example Hwy\nSpringfield, NC 28425\n(555) 010-5134\nKN 4520P $31,285.00 $24,900.00"
+    assert ranges([quote, invoice]) == [(1, 1), (2, 2)]
+
+    # Consecutive quote numbers one digit apart are two quotes when each has its own letterhead and total
+    fce = lambda n: f"Salesperson: Pat\nEXAMPLE KUBOTA 555-010-1003\n6000 Example Ave, Springfield\nQUOTE #: {n} DATE: 06/22/2026\nSVL75 $70,000.00\nTOTAL AMOUNT DUE: $74,550.00"  # noqa: E731
+    assert ranges([fce(125061), fce(125067)]) == [(1, 1), (2, 2)]
+    # ...but a one-digit OCR slip on page 2 of the same quote (no new total) stays together
+    assert ranges([fce(125061), "QUOTE #: 125067\nFINANCING OPTIONS\nAsk about 0% for 60 months on approved credit today"]) == [(1, 2)]
+
+
 @pytest.fixture()
 def client(monkeypatch):
     from app.service import process_document

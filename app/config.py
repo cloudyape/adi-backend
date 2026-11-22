@@ -54,12 +54,17 @@ class Settings(BaseSettings):
     aoai_input_cost_per_mtok: float = 2.5
     aoai_output_cost_per_mtok: float = 10.0
 
+    # --- Merged-PDF splitting ---
+    split_ocr_azure: bool = True  # read scanned packet pages with Azure Read (fast, accurate) when Azure is configured
+    split_ocr_chunk_pages: int = 8  # pages per Azure call (small uploads survive flaky networks better)
+    split_ocr_parallel: int = 10  # Azure calls in flight while splitting
+
     # --- OCR / rendering ---
     tesseract_cmd: str | None = None  # autodetected on PATH when unset
     render_dpi: int = 200
 
     # --- Job queue (durable, in the database) ---
-    worker_threads: int = 4  # documents processed in parallel per backend process; 0 = don't process here
+    worker_threads: int = 8  # documents processed in parallel per backend process; 0 = don't process here
     job_max_attempts: int = 3  # retries for a document whose processing crashes
     job_retry_base_seconds: float = 30  # backoff: 30s, 60s, 120s...
     job_lease_seconds: int = 600  # a crashed worker's job is picked up again after this long
@@ -69,6 +74,8 @@ class Settings(BaseSettings):
     accept_confidence: float = 0.85  # accept an engine's result at/above this validation score
     amount_tolerance: float = 1.0  # absolute currency tolerance for arithmetic checks
     max_cost_per_document_usd: float = 0.25  # stop escalating once a document has cost this much
+    # Second opinion from the LLM before auto-accepting a rules result of this many pages or more (0 = off)
+    cross_check_min_pages: int = 2
 
 
 @lru_cache
