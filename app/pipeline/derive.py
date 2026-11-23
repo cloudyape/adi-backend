@@ -31,10 +31,31 @@ def _fill(amount: float | None, percent: float | None, basis: float | None) -> t
     return amount, percent, None
 
 
+def pre_trade_total(doc: ExtractedDocument) -> str | None:
+    """The team's Total Price is the deal price before trade-in, down payment or payoff. When the printed total is
+    clearly the amount due after them (subtotal + tax + fees - trade = total), put the deduction back."""
+    if doc.total is None or doc.subtotal is None:
+        return None
+    after = sum(d.get("amount") or 0 for d in doc.deductions if d.get("kind") in ("trade_in", "down_payment"))
+    payoff = sum(d.get("amount") or 0 for d in doc.deductions if d.get("kind") == "payoff")
+    after = after or (doc.trade_in or 0)
+    if not after:
+        return None
+    full = doc.subtotal + (doc.tax_total or 0) + (doc.other_charges or 0)
+    for candidate in (full - after + payoff, full - after):
+        if abs(candidate - doc.total) <= 1.0 and abs(full - doc.total) > 1.0:
+            before = doc.total
+            doc.total = round(full, 2)
+            return f"total {before:,.2f} was after trade-in / down payment; reported before it: {doc.total:,.2f}"
+    return None
+
+
 def derive(doc: ExtractedDocument) -> list[str]:
     """Mutates `doc`; returns notes describing what was calculated."""
     enrich_models(doc)
     notes = []
+    if (note := pre_trade_total(doc)):
+        notes.append(note)
     for i, li in enumerate(doc.line_items):
         li.margin_amount, li.margin_percent, what = _fill(li.margin_amount, li.margin_percent, line_basis(li))
         if what:
@@ -52,28 +73,37 @@ def derive(doc: ExtractedDocument) -> list[str]:
     return notes
 
 
-def apply_dealer_costs(doc: ExtractedDocument, lookup) -> list[str]:
-    """Margin By = selling price - dealer cost (from the active price file); Margin By % = margin / selling price.
+def equipment_price(li: LineItem) -> float | None:
+    """Per-unit Base Price as the CE team reports it: machine + priced options, before quote-level discounts."""
+    if li.base_price is not None:
+        return round(li.base_price + sum(o.price or 0 for o in li.options), 2)
+    if li.unit_price is not None:
+        return li.unit_price
+    return None
 
-    Only fills margins the document didn't print. Priced options are included when every one of them has a
-    known cost; otherwise the margin covers the machine alone (base price vs machine cost).
+
+def apply_dealer_costs(doc: ExtractedDocument, lookup) -> list[str]:
+    """Margin By = Base Price - dealer net for the model (active price file / Pricebook);
+    Margin By % = margin / Base Price. The CE team's Base Price is the equipment price before quote-level
+    discounts: the machine plus its priced options (Base Price - Discount = Subtotal).
+    Only fills margins the document didn't print.
     """
     if not lookup:
         return []
     notes = []
     total_margin = total_selling = 0.0
     for i, li in enumerate(doc.line_items):
+        fixed = lookup.canonical(li.model) if hasattr(lookup, "canonical") else None
+        if fixed and fixed != li.model:
+            notes.append(f"line {i + 1}: model {li.model} read as {fixed} (price file spelling)")
+            li.model = fixed
         unit_cost = lookup.cost(li.model)
         if unit_cost is None:
             continue
         qty = li.quantity or 1
-        priced = [o for o in li.options if o.price is not None]
-        opt_costs = [lookup.cost(part_code(o.name) or o.name) for o in priced]
-        machine_price = li.base_price if li.base_price is not None else (
-            li.unit_price if not priced else None)
-        if priced and all(c is not None for c in opt_costs) and line_basis(li) is not None:
-            selling, cost, scope = line_basis(li), (unit_cost + sum(opt_costs)) * qty, "machine + options"
-        elif machine_price is not None:
+        priced = [o for o in li.options if o.price]
+        machine_price = equipment_price(li)
+        if machine_price is not None:
             selling, cost, scope = machine_price * qty, unit_cost * qty, "machine only"
         elif li.amount is not None and not priced:
             selling, cost, scope = li.amount, unit_cost * qty, "machine only"

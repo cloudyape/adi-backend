@@ -117,3 +117,14 @@ def test_merged_pdf_is_split_and_every_quote_is_listed(client):
     # Reprocessing rebuilds the quotes without duplicating them
     client.post(f"/api/documents/{parent_id}/reprocess")
     assert len(client.get(f"/api/documents/{parent_id}").json()["children"]) == 4
+
+
+def test_progress_fields_are_reported(client):
+    from tests.samples import merged_quotes_pdf
+
+    r = client.post("/api/documents/upload", files={"files": ("progress.pdf", merged_quotes_pdf() + b"\n%progress", "application/pdf")})
+    parent = client.get(f"/api/documents/{r.json()['documents'][0]['id']}").json()
+    assert parent["packet_progress"] == {"total": 4, "done": 4}  # processed inline: everything finished
+    assert parent["stage"] is None and parent["progress"] is None
+    listed = client.get("/api/documents", params={"status": "split"}).json()["items"]
+    assert any(d["packet_progress"] and d["packet_progress"]["total"] == 4 for d in listed)

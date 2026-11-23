@@ -22,7 +22,7 @@ from app.schemas import LineItem, OptionItem
 US_STATE_ZIP = re.compile(r"\b(A[LKZR]|C[AOT]|D[EC]|FL|GA|HI|I[ADLN]|K[SY]|LA|M[ADEINOST]|N[CDEHJMVY]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[AT]|W[AIVY])\b,?\s+\d{5}\b")
 
 # $82,500.00  ($12,038.00)  $ 7 2,683.00 (OCR spacing)  $33k is a note, not an amount
-MONEY = re.compile(r"\(?-?\$\s?(\d(?:[\d,]|\s(?=[\d,]))*(?:\.\d{2})?)\)?(?![\dkK%])")
+MONEY = re.compile(r"\(?-?\$\s?\(?-?\s?(\d(?:[\d,]|\s(?=[\d,]))*(?:\.\d{2})?)\)?(?![\dkK%])")
 PLAIN_TRAILING = re.compile(r"(?<![\d.,/])(\d{1,3}(?:,\d{3})+|\d{3,})\.(\d{2})\s*$")
 QTY_BEFORE_MONEY = re.compile(r"(?<![\d$.,])(\d{1,3})(?:\.\d{1,4})?\s+(?:[YN]\s+)?\(?\$")
 
@@ -55,14 +55,31 @@ def is_us(text: str) -> bool:
     return bool(US_STATE_ZIP.search(text)) or ("$" in text and ("USD" in text or re.search(r"kubota", text, re.I) is not None))
 
 
+ANGLE = re.compile(r"<\s*\$?\s?(\d{1,3}(?:,\d{3})*(?:\.\d{2})?|\d+(?:\.\d{2})?)\s*>")  # <4200> = a reduction
+DASH_ZERO = re.compile(r"\$\s*-\s*(?=$|\s)")  # accounting zero: "$ -"
+PLAIN_NEGATIVE = re.compile(r"(?<![\d.,/$])(\d{1,3}(?:,\d{3})+|\d{3,})\.(\d{2})-(?=\s|$)")  # 13004.92-
+
+
 def money_values(line: str) -> list[float]:
-    vals = []
+    """Dollar amounts on a line, in order. Reductions come back negative whatever the notation:
+    ($1,000.00), -$1,000.00, $-1,000, $1,000.00-, 13004.92-, <4200>. "$ -" is an accounting zero."""
+    found: list[tuple[int, float]] = []
     for m in MONEY.finditer(line):
         raw = m.group(0)
         v = parse_amount(re.sub(r"\s", "", m.group(1)))
         if v is None:
             continue
-        vals.append(-v if raw.strip().startswith("(") or "-$" in raw else v)
+        negative = (raw.strip().startswith("(") or "-$" in raw or re.match(r"\$\s?\(?-|\$\s?\(", raw.strip())
+                    or line[m.end():m.end() + 1] == "-")
+        found.append((m.start(), -v if negative else v))
+    for m in ANGLE.finditer(line):
+        found.append((m.start(), -float(m.group(1).replace(",", ""))))
+    for m in DASH_ZERO.finditer(line):
+        found.append((m.start(), 0.0))
+    if not found:
+        for m in PLAIN_NEGATIVE.finditer(line):
+            found.append((m.start(), -float(m.group(1).replace(",", "") + "." + m.group(2))))
+    vals = [v for _pos, v in sorted(found)]
     if not vals and not re.search(r"%\s*$|\d{1,2}/\d{1,2}/\d{2,4}\s*$", line):
         m = PLAIN_TRAILING.search(line)
         if m and re.search(r"[A-Za-z]", line):
@@ -98,7 +115,19 @@ class USParse:
     fees: float = 0.0
     trade_in: float = 0.0
     incentives: float = 0.0
+    deductions: list[tuple[str, float]] = field(default_factory=list)  # negative lines in the item table
     notes: list[str] = field(default_factory=list)
+
+
+SERIAL_TAIL = re.compile(r"\b(?:S/?N|SERIAL(?:\s*#)?)\s*:?\s*[A-Z0-9-]*\s*$", re.I)
+STARTS_NEW_ITEM = re.compile(r"^\s*(?:\d{1,3}\s+[A-Z0-9]|AP-|K\d{4}|[A-Z]{1,4}\d{3,}[A-Z0-9-]*\s)", re.I)
+
+
+def is_wrapped_description(line: str) -> bool:
+    """An unpriced line that continues the description of the priced line above it (not a new item, total or legal)."""
+    return (bool(re.search(r"[A-Za-z]{3}", line)) and not STARTS_NEW_ITEM.match(line) and not TOTALISH.search(line)
+            and not LEGAL.search(line) and not FINANCE.search(line) and not re.match(r"^\s*(options?|attachments?|"
+            r"accessories|includes?|notes?|remarks?)\b\s*:?\s*$", line, re.I))
 
 
 def parse_items(lines: list[str]) -> USParse:
@@ -114,12 +143,15 @@ def parse_items(lines: list[str]) -> USParse:
     started = False
     skip_next_amounts = False
     extend_option = 0  # unpriced lines right after a priced attachment continue its name
+    cont_target: LineItem | OptionItem | None = None  # the priced line whose description may wrap onto the next lines
+    cont_left = 0
     for raw in lines:
         line = normalize_dashes(raw).strip()
         if not line:
             continue
         if line.startswith("--- page") or line.startswith("=== page"):
             options_budget, extend_option, needs_desc, pending = 0, 0, None, []  # next page repeats its header
+            cont_target = None
             continue
         vals = money_values(line)
         if re.match(r"^\s*remarks?\b", line, re.I):
@@ -140,6 +172,12 @@ def parse_items(lines: list[str]) -> USParse:
             continue
         skip_next_amounts = False
         if FINANCE.search(line) and not machine_models(line):
+            continue
+        if vals and all(v < 0 for v in vals if v) and any(vals) and not machine_models(line):
+            # A negative line in the item table is a reduction whatever its label ("DSB-2026-061 Promo ($2,800.00)"):
+            # subtract it, never add it as an option.
+            out.deductions.append((_clean_desc(line) or "deduction", abs(next(v for v in vals if v))))
+            pending = []
             continue
         if len({m.group(0).lower() for m in HEADER.finditer(line)}) >= 2 and not STOCK_LINE.search(line) and not machine_models(line):
             continue
@@ -175,12 +213,18 @@ def parse_items(lines: list[str]) -> USParse:
                 current = LineItem(description=desc or models[0], model=models[0], quantity=qty, unit_price=unit,
                                    base_price=unit, msrp=msrp, amount=amount)
                 out.items.append(current)
+                cont_target, cont_left = current, 4
                 options_budget = 14
                 needs_desc = current if not desc else None
+            elif current is not None and amount == 0 and desc and re.search(r"[A-Za-z]{3}", desc):
+                # A $0.00 line (included coupler, telematics harness, no-charge warranty) is still an option
+                current.options.append(OptionItem(name=desc, price=0.0))
+                extend_option = 2
             elif amount and abs(amount) > 0:  # priced attachment / accessory
                 if current is not None:
                     opt = OptionItem(name=desc or "Attachment", price=amount)
                     current.options.append(opt)
+                    cont_target, cont_left = opt, 4
                     needs_desc = opt if not desc else None
                     extend_option = 2 if desc else 0
                     current.amount = round((current.amount or 0) + amount, 2)
@@ -213,6 +257,18 @@ def parse_items(lines: list[str]) -> USParse:
             current.model = mm[0]  # a fuller spelling of the same model on the next line
             current.description = _clean_desc(line)
             continue
+        if cont_target is not None and cont_left > 0 and is_wrapped_description(line):
+            # A priced table line whose description wraps: "COMPACT TRACK LOADER BASIC UNIT With:" then
+            # "15.8" Rubber Tracks, A/C ROPS/FOPS Cab". The wrapped text describes that line; it is not an option.
+            text = SERIAL_TAIL.sub("", _clean_desc(line)).strip(" ,;-")
+            if text:
+                if isinstance(cont_target, OptionItem):
+                    cont_target.name = (cont_target.name + " " + text)[:160]
+                else:
+                    cont_target.description = ((cont_target.description or "") + " " + text).strip()[:300]
+            cont_left -= 1
+            continue
+        cont_target = None if not SERIAL.search(line) else cont_target
         if current is not None and current.options and current.options[-1].price is not None and re.match(r"^[a-z]{2,4} - ", line):
             current.options[-1].name += " " + line.split(" - ", 1)[1][:80]  # description of the attachment just above
             continue
@@ -384,3 +440,29 @@ def dealer_name(lines: list[str], filename: str = "") -> str | None:
                 return c
         return _domain_name(sites[0])  # the dealer's own website beats an unmatched name-like line
     return candidates[0] if candidates else None
+
+
+# ---------- customer ----------
+CUSTOMER_LABEL = re.compile(r"\b(?:customer\s*name|customer|sold\s*to|bill(?:ed)?\s*to|purchaser(?:'s)?\s*name|purchaser|buyer)"
+                            r"\s*[:#]\s*", re.I)
+NEXT_LABEL = re.compile(r"\s{2,}|\b(?:contact|date|phone|cell|email|e-mail|quote|salesperson|salesman|address|acct|account|"
+                        r"po\s*#|cust(?:omer)?\s*(?:#|no)|ship\s*to|deliver)\b\s*[:#]?", re.I)
+
+
+def customer_name(lines: list[str]) -> str | None:
+    """The customer from a labelled field: "Customer Name: SAMPLE FARMS LLC  Contact: ...", "Sold To: ..."."""
+    for i, line in enumerate(lines[:60]):
+        m = CUSTOMER_LABEL.search(line)
+        if not m:
+            continue
+        rest = line[m.end():]
+        cut = NEXT_LABEL.search(rest)
+        value = (rest[:cut.start()] if cut else rest).strip(" :-|,")
+        if not re.search(r"[A-Za-z]{2}", value) and i + 1 < len(lines):
+            nxt = lines[i + 1]
+            cut = NEXT_LABEL.search(nxt)
+            value = (nxt[:cut.start()] if cut else nxt).strip(" :-|,")
+        if re.search(r"[A-Za-z]{2}", value) and not re.search(r"\d{4,}", value) and len(value) <= 80 \
+                and not re.match(r"(?i)(signature|number|no\.?|#|information)\b", value):
+            return value
+    return None

@@ -8,12 +8,16 @@ from dataclasses import dataclass, field
 
 from app.pipeline.normalize import amounts_in, parse_amount
 
-MODEL_HEADERS = ["model #", "model number", "model no", "model", "part number", "part #", "part no", "item number",
+MODEL_HEADERS = ["old material number", "material number", "material #", "model #", "model number", "model no", "model", "part number", "part #", "part no", "item number",
                  "item #", "item", "sku", "code"]
 COST_HEADERS = ["dealer cost", "dealer net", "dealer price", "net dealer", "dealer invoice", "invoice", "net cost",
                 "cost", "net"]
 MSRP_HEADERS = ["msrp", "suggested retail", "retail", "list price", "list"]
 DESC_HEADERS = ["description", "desc", "name"]
+
+
+# OCR confusions inside model codes: letters read where digits belong
+OCR_FOLD = str.maketrans({"I": "1", "L": "1", "O": "0"})
 
 
 def model_key(model: str) -> str:
@@ -43,6 +47,13 @@ def _pick(header: list[str], names: list[str]) -> int | None:
 def _from_rows(rows: list[list[str]], out: ParsedPriceList) -> None:
     header_idx = cols = None
     for idx, row in enumerate(rows[:25]):
+        if idx and (_pick(row, MODEL_HEADERS) is None or _pick(row, COST_HEADERS) is None):
+            # two-row headers ("Dealer Net Price" above, "Old Material Number" below): read them as one row
+            prev = rows[idx - 1]
+            merged = [" ".join(x for x in (prev[i] if i < len(prev) else "", row[i]) if x and x.strip())
+                      for i in range(max(len(prev), len(row)))]
+            if _pick(merged, MODEL_HEADERS) is not None and _pick(merged, COST_HEADERS) is not None:
+                row = merged
         m, c = _pick(row, MODEL_HEADERS), _pick(row, COST_HEADERS)
         if m is not None and c is not None and m != c:
             header_idx, cols = idx, {"model": m, "cost": c, "msrp": _pick(row, MSRP_HEADERS), "desc": _pick(row, DESC_HEADERS)}
@@ -117,9 +128,24 @@ def parse_price_file(data: bytes, filename: str) -> ParsedPriceList:
 class CostLookup:
     """Dealer cost by model / part number, with longest-prefix fallback (SVL75-3HFWVRCC -> SVL75-3HFWVRCC*)."""
 
-    def __init__(self, entries: dict[str, float], source: str | None = None):
+    def __init__(self, entries: dict[str, float], source: str | None = None, names: dict[str, str] | None = None):
         self.costs = entries
         self.source = source
+        self.names = names or {}  # model key -> model number as printed in the price file
+
+    def canonical(self, model: str | None) -> str | None:
+        """The price-file spelling of a model read with OCR slips: U35-4RIA -> U35-4R1A, KUEK008-5 -> K008-5.
+        Only an unambiguous match counts."""
+        if not model:
+            return None
+        key = model_key(model)
+        if key in self.costs:
+            return self.names.get(key)
+        tries = {key.translate(OCR_FOLD), re.sub(r"^(KUE|KUBOTA)", "", key), re.sub(r"^(KUE|KUBOTA)", "", key).translate(OCR_FOLD)}
+        hits = {t for t in tries if t in self.costs}
+        if len(hits) == 1:
+            return self.names.get(hits.pop())
+        return None
 
     def cost(self, model: str | None) -> float | None:
         if not model:

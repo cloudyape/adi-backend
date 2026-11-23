@@ -282,13 +282,18 @@ class RulesEngine:
         charges = us_quote.parse_charges(raw_lines)
         doc.other_charges = charges["fees"] or None
         doc.trade_in = charges["trade_in"] or None
-        if charges["incentives"]:
-            doc.discount_total = charges["incentives"]
+        table_cuts = round(sum(a for _label, a in parsed.deductions), 2)
+        if charges["incentives"] or table_cuts:
+            # labelled discounts / rebates anywhere, plus unlabelled negative lines in the item table, both subtracted
+            doc.discount_total = round((charges["incentives"] or 0) + (0 if charges["incentives"] >= table_cuts else table_cuts), 2)
         if parsed.notes:
             doc.notes = "; ".join(filter(None, [doc.notes, *parsed.notes]))
         doc.currency = doc.currency or "USD"
         dealer = us_quote.dealer_name(raw_lines, filename)
         doc.vendor.name = dealer  # None when the dealer name is only in a logo: escalate / review instead of guessing
+        labelled = us_quote.customer_name(raw_lines)
+        if labelled:
+            doc.buyer.name = labelled
         if doc.buyer.name and dealer and doc.buyer.name.lower() == dealer.lower():
             doc.buyer.name = None
         if not doc.vendor.gstin:  # US documents carry no GST; any CGST/SGST/IGST hits are stray matches

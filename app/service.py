@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import mimetypes
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
@@ -31,7 +32,8 @@ log = logging.getLogger(__name__)
 
 SUPPORTED_MIMES = {"application/pdf", "image/png", "image/jpeg", "image/jpg", "image/tiff", "image/webp", "image/bmp",
                    "image/gif", "text/plain", "text/html",
-                   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-excel.sheet.macroenabled.12"}
+                   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-excel.sheet.macroenabled.12",
+                   "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
 
 
 def guess_mime(filename: str, declared: str | None = None) -> str:
@@ -64,6 +66,59 @@ def store_document(
     return doc, True
 
 
+def safe_to_ignore(text: str) -> bool:
+    """Only drop a document as "not a quote" when there's real text and nothing quote-like in it. A photo or scan
+    whose local OCR came out thin, or anything with dollar amounts or quote / order / invoice wording, is processed."""
+    if len(text.strip()) < 120:
+        return False
+    money = len(re.findall(r"\$\s?\d", text))
+    wording = re.search(r"\b(quot(e|ation)|sales\s*order|invoice|bill\s+of\s+sale|purchase\s+order|kubota|"
+                        r"total|subtotal|msrp|price)\b", text, re.I)
+    return money == 0 and not wording
+
+
+def report_progress(doc_id: int, stage: str | None, percent: int | None) -> None:
+    """Write the stage and percent straight away (own connection, own table), so the UI sees it while the work
+    continues. Never touches the documents row, which the worker's transaction keeps locked."""
+    from sqlalchemy import delete, insert
+
+    from app.db import engine as db_engine
+    from app.models import DocumentProgress
+
+    if db_engine.dialect.name == "sqlite":
+        return  # SQLite allows one writer: a second connection would wait on the worker's own transaction
+    try:
+        with db_engine.begin() as conn:
+            conn.execute(delete(DocumentProgress).where(DocumentProgress.document_id == doc_id))
+            if stage is not None:
+                conn.execute(insert(DocumentProgress).values(document_id=doc_id, stage=stage[:120], percent=percent))
+    except Exception:  # noqa: BLE001 - progress is cosmetic; never fail processing over it
+        log.debug("progress update failed for %s", doc_id, exc_info=True)
+
+
+UNREADABLE = "Unreadable file"  # permanent input problems: the worker does not retry these
+
+
+def unreadable_reason(doc: Document) -> str | None:
+    """Empty, missing or corrupt files fail at once with a plain reason instead of a library error after retries."""
+    path = Path(doc.storage_path or "")
+    if not path.is_file():
+        return "the stored file is missing"
+    size = path.stat().st_size
+    if size == 0:
+        return "the file is empty (0 bytes); ask the sender for it again"
+    if doc.mime_type == PDF_MIME:
+        with path.open("rb") as fh:
+            head = fh.read(1024)
+        if b"%PDF" not in head:
+            return "the file is not a PDF although it is named .pdf"
+        try:
+            page_count(path)
+        except Exception as exc:  # noqa: BLE001 - pdfium reports corrupt files as generic errors
+            return f"the PDF is damaged and cannot be opened ({exc})"
+    return None
+
+
 def process_document(session: Session, doc_id: int, orchestrator: Orchestrator | None = None,
                      enqueue: Callable[[int], None] | None = None) -> Document:
     """Extract one document. A merged PDF of several quotes is split first and each quote is processed as a
@@ -73,6 +128,12 @@ def process_document(session: Session, doc_id: int, orchestrator: Orchestrator |
         raise ValueError(f"document {doc_id} not found")
     doc.status, doc.error = DocStatus.PROCESSING, None
     session.commit()
+    report_progress(doc.id, "Opening the file", 3)
+    problem = unreadable_reason(doc)
+    if problem:
+        doc.status, doc.error = DocStatus.FAILED, f"{UNREADABLE}: {problem}"
+        session.commit()
+        return doc
 
     try:
         if doc.mime_type not in SUPPORTED_MIMES:
@@ -84,6 +145,12 @@ def process_document(session: Session, doc_id: int, orchestrator: Orchestrator |
                 for child_id in children:
                     (enqueue or (lambda i: process_document(session, i, orchestrator)))(child_id)
                 return session.get(Document, doc_id)
+        if doc.mime_type == "application/vnd.ms-excel" or doc.filename.lower().endswith(".xls"):
+            doc.status = DocStatus.NEEDS_REVIEW
+            doc.error = "legacy Excel 97-2003 file (.xls): open it and save as .xlsx, then upload again"
+            session.commit()
+            return doc
+        report_progress(doc.id, "Reading the text", 15)
         ctx = analyze(Path(doc.storage_path), doc.mime_type, doc.filename, ocr_cache=doc.page_texts,
                       cache_is_azure=doc.text_source == "azure")
         doc.features = ctx.features()
@@ -91,7 +158,7 @@ def process_document(session: Session, doc_id: int, orchestrator: Orchestrator |
         subject = doc.email.subject if doc.email else ""
         ident = identify(ctx.text, doc.filename, subject or "")
         doc.doc_type, doc.identification_confidence = ident.doc_type.value, ident.confidence
-        if ident.doc_type not in FINANCIAL_TYPES and ident.confidence >= 0.6:
+        if ident.doc_type not in FINANCIAL_TYPES and ident.confidence >= 0.6 and safe_to_ignore(ctx.text):
             doc.status = DocStatus.IGNORED
             doc.complexity_reasons = [f"identified as non-financial ({ident.method}, {ident.confidence})"]
             session.commit()
@@ -102,6 +169,7 @@ def process_document(session: Session, doc_id: int, orchestrator: Orchestrator |
 
         hint = ident.doc_type if ident.doc_type in FINANCIAL_TYPES else None
         ctx.cache["dealers"] = known_dealers(session)
+        ctx.cache["progress"] = lambda stage, pct, _id=doc.id: report_progress(_id, stage, pct)
         outcome = (orchestrator or Orchestrator()).run(ctx, cx.level, hint)
 
         doc.attempts.clear()
@@ -140,6 +208,7 @@ def process_document(session: Session, doc_id: int, orchestrator: Orchestrator |
         doc = session.get(Document, doc_id)
         doc.status, doc.error = DocStatus.FAILED, f"{type(exc).__name__}: {exc}"
     session.commit()
+    report_progress(doc.id, None, None)
     return doc
 
 
@@ -165,7 +234,11 @@ def _text_fingerprint(texts: list[str]) -> str:
 def split_packet(session: Session, doc: Document) -> list[int]:
     """Split a merged PDF into one child document per quote. Returns child ids to process ([] = a single quote)."""
     path = Path(doc.storage_path)
-    pages = page_texts(path)
+    total_pages = page_count(path)
+    report_progress(doc.id, f"Reading {total_pages} pages", 5)
+    pages = page_texts(path, progress=lambda done, total, _id=doc.id: report_progress(
+        _id, f"Reading pages: {done} of {total}", 5 + int(done / max(total, 1) * 55)))
+    report_progress(doc.id, "Finding where each quote starts", 62)
     segs = segment([t for t, _ in pages])
     if len(segs) < 2:
         if any(src in ("ocr", "azure") for _, src in pages):
@@ -368,9 +441,10 @@ def cost_lookup(session: Session) -> CostLookup:
     pf = session.scalar(select(PriceFile).where(PriceFile.active.is_(True)).order_by(PriceFile.uploaded_at.desc(), PriceFile.id.desc()))
     if pf is None:
         return CostLookup({})
-    rows = session.execute(select(PriceEntry.model_key, PriceEntry.dealer_cost).where(
+    rows = session.execute(select(PriceEntry.model_key, PriceEntry.dealer_cost, PriceEntry.model_number).where(
         PriceEntry.price_file_id == pf.id, PriceEntry.dealer_cost.is_not(None))).all()
-    return CostLookup(dict(rows), source=f"{pf.filename} (uploaded {pf.uploaded_at:%Y-%m-%d})")
+    return CostLookup({k: c for k, c, _ in rows}, source=f"{pf.filename} (uploaded {pf.uploaded_at:%Y-%m-%d})",
+                      names={k: n for k, _, n in rows})
 
 
 def import_price_file(session: Session, data: bytes, filename: str, uploaded_by: str | None = None) -> PriceFile:

@@ -98,6 +98,12 @@ def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
         check(vn != (doc.buyer.name or "").strip().lower(), "vendor.name", "same_as_buyer", "vendor name equals buyer name", "critical")
         check(sum(h in vn for h in ("description", "qty", "rate", "amount", "price")) < 2, "vendor.name", "looks_like_header",
               f"vendor name '{doc.vendor.name}' looks like a table header", "critical")
+        check(bool(re.search(r"[a-z]{3}", vn)) and not re.search(r"\d{1,2}/\d{1,2}/\d{2,4}|\bdate\b|:\s*\d", vn)
+              and not re.match(r"^[\W\d]", vn) and len(vn) <= 70, "vendor.name", "not_a_name",
+              f"dealer name '{doc.vendor.name}' doesn't look like a company name", "critical")
+        check(not re.search(r"\b(seat|cab|rops|fops|tracks?|hydraulic|coupler|bucket|ride|heated|warranty|tile)\b", vn)
+              or bool(re.search(r"\b(inc|llc|co|company|equipment|tractors?|sales|supply)\b", vn)), "vendor.name",
+              "looks_like_spec", f"dealer name '{doc.vendor.name}' looks like equipment text", "critical")
         check(not re.search(r"(quoted\s+by|^\s*for\s*:|ship\s+to|bill\s+to|remit|^\s*page\b|^\s*www\.|@|prepared\s+by)", vn),
               "vendor.name", "looks_like_label", f"vendor name '{doc.vendor.name}' looks like a label, not a company", "critical")
     for party in ("vendor", "buyer"):

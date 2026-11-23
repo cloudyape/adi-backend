@@ -22,6 +22,8 @@ from app.pipeline.engines.base import Engine, EngineResult, EngineUnavailable
 from app.pipeline.engines.llm import AzureOpenAIEngine
 from app.pipeline.engines.rules import LocalOcrRulesEngine, RulesEngine
 from app.pipeline import dealers as dealer_registry
+from app.pipeline.address import customer_state
+from app.pipeline.engines.us_quote import is_us
 from app.pipeline.derive import derive
 from app.pipeline.preprocess import DocumentContext
 from app.pipeline.validation import Issue, ValidationReport, validate
@@ -67,8 +69,40 @@ def default_ladder() -> list[Engine]:
             AzureHighResFallback()]
 
 
+# What the progress bar says while each engine runs
+STAGES = {
+    "rules": ("Reading prices and totals", 35), "local_ocr": ("Scanning the page (OCR)", 45),
+    "azure_read": ("Scanning the page (Azure OCR)", 55), "azure_openai": ("AI reading the quote", 70),
+    "azure_invoice": ("Azure invoice model", 80), "azure_invoice_highres": ("High-resolution scan", 88),
+}
+
+
 def _key(number: str) -> str:
     return "".join(ch for ch in number.upper() if ch.isalnum())
+
+
+def _main_model(doc):
+    machines = [li for li in doc.line_items if li.model and li.base_price]
+    return max(machines, key=lambda li: li.base_price, default=None)
+
+
+def disagreements(best: "Attempt", check: "Attempt", tol: float) -> list[str]:
+    mine, theirs = best.result.document, check.result.document
+    a, b = best.engine, check.engine
+    out = [i.message for i in check.validation.issues if i.code in ("several_documents", "not_a_quote")] \
+        if check.validation else []
+    if mine.total is not None and theirs.total is not None and abs(mine.total - theirs.total) > tol:
+        out.append(f"engines disagree on the total: {a} read {mine.total:,.2f}, {b} read {theirs.total:,.2f}")
+    if mine.document_number and theirs.document_number and _key(mine.document_number) != _key(theirs.document_number):
+        out.append(f"engines disagree on the quote number: {mine.document_number} vs {theirs.document_number}")
+    ma, mb = _main_model(mine), _main_model(theirs)
+    if ma and mb:
+        ka, kb = _key(ma.model), _key(mb.model)
+        if not (ka.startswith(kb) or kb.startswith(ka)):
+            out.append(f"engines disagree on the model: {ma.model} vs {mb.model}")
+        elif abs(ma.base_price - mb.base_price) > tol:
+            out.append(f"engines disagree on the machine price: {ma.base_price:,.2f} vs {mb.base_price:,.2f}")
+    return out
 
 
 class Orchestrator:
@@ -90,6 +124,10 @@ class Orchestrator:
         outcome = Outcome()
 
         skip = {"local_ocr", "azure_read"} if reuse_azure else set()
+        if is_us(ctx.cache.get("azure_text") or ctx.text):
+            # Azure's prebuilt invoice model reads US dealer quotes poorly (base price and model wrong far more often
+            # than right in evaluation): a quote the LLM can't settle goes to a person instead.
+            skip |= {"azure_invoice", "azure_invoice_highres"}
         for engine in (e for e in self.ladder if e.tier >= start and e.name not in skip):
             if outcome.total_cost >= settings.max_cost_per_document_usd:
                 log.warning("cost cap reached for %s, stopping escalation", ctx.filename)
@@ -115,38 +153,47 @@ class Orchestrator:
         return outcome
 
     def _cross_check(self, ctx: DocumentContext, doc_type: DocType | None, outcome: Outcome) -> None:
-        """Second opinion before auto-accepting a multi-page result from the rules / OCR tiers.
+        """Two independent reads must agree before a quote is auto-accepted.
 
-        Multi-page segments are where a missed split hides: the rules read the first document's numbers,
-        they add up, and the merged pages pass validation. The LLM reads the whole thing; if it disagrees
-        on the total or the quote number, or says the pages hold several documents, a person checks it.
+        A result from the rules / OCR tiers is re-read by the LLM; a result from the LLM is compared with what
+        the rules read, when the rules got that far. They must agree on the total, the quote number, the main
+        machine model and its price. Any disagreement - or the LLM saying the pages hold several documents or
+        aren't a quote (a missed split, a finance contract) - sends the quote to a person with both values.
         """
         settings = get_settings()
         best = outcome.best
-        if (settings.cross_check_min_pages <= 0 or ctx.page_count < settings.cross_check_min_pages
-                or best.engine == AzureOpenAIEngine.name):
+        if settings.cross_check_min_pages <= 0 or ctx.page_count < settings.cross_check_min_pages:
             return
-        llm = next((e for e in self.ladder if e.name == AzureOpenAIEngine.name), None)
-        if llm is None or not llm.available() or outcome.total_cost >= settings.max_cost_per_document_usd:
-            return
-        check = self._attempt(llm, ctx, doc_type)
-        check.error = ("cross-check; " + check.error) if check.error else "cross-check"
-        outcome.attempts.append(check)
-        if check.result is None:
-            return  # the second opinion failed to run: keep the first result rather than block on an outage
-        mine, theirs = best.result.document, check.result.document
-        problems = [i.message for i in check.validation.issues if i.code in ("several_documents", "not_a_quote")]
-        if mine.total is not None and theirs.total is not None and abs(mine.total - theirs.total) > settings.amount_tolerance:
-            problems.append(f"engines disagree on the total: {best.engine} read {mine.total:,.2f}, "
-                            f"{check.engine} read {theirs.total:,.2f}")
-        if mine.document_number and theirs.document_number and _key(mine.document_number) != _key(theirs.document_number):
-            problems.append(f"engines disagree on the quote number: {mine.document_number} vs {theirs.document_number}")
+        if best.engine == AzureOpenAIEngine.name:
+            # second opinion = the rules' own reading, when they produced the key fields
+            others = [a for a in outcome.attempts if a is not best and a.result and a.engine != AzureOpenAIEngine.name
+                      and a.result.document.total is not None and _main_model(a.result.document)]
+            if not others:
+                return
+            check = max(others, key=lambda a: a.score)
+        else:
+            llm = next((e for e in self.ladder if e.name == AzureOpenAIEngine.name), None)
+            if llm is None or not llm.available() or outcome.total_cost >= settings.max_cost_per_document_usd:
+                return
+            ctx.cache["second_check"] = True
+            try:
+                check = self._attempt(llm, ctx, doc_type)
+            finally:
+                ctx.cache.pop("second_check", None)
+            check.error = ("cross-check; " + check.error) if check.error else "cross-check"
+            outcome.attempts.append(check)
+            if check.result is None:
+                return  # the second opinion failed to run: keep the first result rather than block on an outage
+        problems = disagreements(best, check, settings.amount_tolerance)
         if problems:
             outcome.accepted = False
             best.validation.passed = False
             best.validation.issues.extend(Issue("cross_check", "disagreement", p, "error") for p in problems)
 
     def _attempt(self, engine: Engine, ctx: DocumentContext, doc_type: DocType | None) -> Attempt:
+        if (report := ctx.cache.get("progress")) and engine.name in STAGES:
+            report(*(("Second check: reading it again independently", 85) if ctx.cache.get("second_check")
+                     else STAGES[engine.name]))
         t0 = time.monotonic()
         attempt = Attempt(engine.name, engine.tier, 0)
         try:
@@ -157,6 +204,8 @@ class Orchestrator:
                 first = ctx.cache.get("azure_text") or (ctx.pages[0].text if ctx.pages else "")
                 if note := dealer_registry.apply(result.document, ctx.cache["dealers"], first):
                     result.warnings.append(note)
+            if not result.document.buyer.state:
+                result.document.buyer.state = customer_state(ctx.cache.get("azure_text") or ctx.text)
             result.warnings.extend(derive(result.document))
             attempt.result = result
             attempt.validation = validate(result.document, result.engine_confidence, result.issues)

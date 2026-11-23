@@ -45,3 +45,10 @@ def test_customer_read_as_dealer_is_replaced_by_the_letterhead_dealer():
     page = "Salesperson: Pat\n555-010-1003 | PinecrestKubota.com\nCustomer Name: SAMPLE LAWN CARE LLC Contact: Jo\n"
     doc = ExtractedDocument(vendor=Party(name="SAMPLE LAWN CARE LLC Contact:"))
     assert apply(doc, DEALERS, page) and doc.vendor.name == "Pinecrest Kubota"
+
+
+def test_scanner_slips_in_dealer_names_still_match():
+    known = [KnownDealer("PowerQuip"), KnownDealer("Riverbend Tractor & Equipment")]
+    assert match(known, "", "POWERQUIR")[0].name == "PowerQuip"
+    assert match(known, "", "Riverbend Tractor & Equipmnet")[0].name == "Riverbend Tractor & Equipment"
+    assert match(known, "", "Rivertown Farm Supply") is None

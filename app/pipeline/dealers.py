@@ -50,6 +50,19 @@ def _squash(s: str) -> str:
     return re.sub(r"[^a-z]", "", (s or "").lower().translate(OCR_FOLD))
 
 
+def _edits(a: str, b: str) -> int:
+    """Levenshtein distance (small strings only)."""
+    if abs(len(a) - len(b)) > 3:
+        return 99
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
+
+
 def match(dealers: list[KnownDealer], first_page_text: str, extracted_name: str | None) -> tuple[KnownDealer, str] | None:
     """The known dealer this document came from, and how it was recognised."""
     if not dealers:
@@ -62,7 +75,10 @@ def match(dealers: list[KnownDealer], first_page_text: str, extracted_name: str 
     hits = [d for d in dealers if full & {p for p in d.phones if len(p) == 10}]
     if len(hits) == 1:
         return hits[0], "phone number"
-    hits = [d for d in dealers if short & {p[-7:] for p in d.phones}]
+    # 7-digit match only for numbers printed without their area code (OCR split it off): with the area code
+    # present, the last 7 digits of different dealers' numbers can collide.
+    short_only = short - {p[3:] for p in full}
+    hits = [d for d in dealers if short_only & {p[-7:] for p in d.phones}]
     if len(hits) == 1:
         return hits[0], "phone number"
     if extracted_name:
@@ -72,8 +88,9 @@ def match(dealers: list[KnownDealer], first_page_text: str, extracted_name: str 
         for d in dealers:
             for cand in [d.name, *d.aliases]:
                 cs = _squash(cand)
-                if len(squashed) >= 6 and cs and (squashed in cs or cs in squashed or cs.startswith(squashed[:10])):
-                    s = 1.0
+                if len(squashed) >= 6 and cs and (squashed in cs or cs in squashed or cs.startswith(squashed[:10])
+                                                  or (len(cs) >= 6 and _edits(squashed, cs) <= max(1, len(cs) // 8))):
+                    s = 1.0  # incl. scanner slips: POWERQUIR -> PowerQuip
                 else:
                     cw = _words(cand)
                     s = len(words & cw) / min(len(words), len(cw)) if words and cw else 0.0

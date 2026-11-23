@@ -37,9 +37,30 @@ def run(pages, llm_doc, issues=()):
     return out, llm
 
 
-def test_single_page_rules_result_needs_no_second_opinion():
-    out, llm = run(1, quote(99999))
-    assert out.accepted and llm.calls == 0
+def test_second_opinion_threshold_is_configurable(monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setenv("ADI_CROSS_CHECK_MIN_PAGES", "2")
+    get_settings.cache_clear()
+    try:
+        out, llm = run(1, quote(99999))
+        assert out.accepted and llm.calls == 0
+    finally:
+        get_settings.cache_clear()
+
+
+def test_llm_result_is_checked_against_the_rules_reading():
+    """The rules read the quote but failed validation; the LLM passed. If they disagree on the machine price,
+    a person decides."""
+    rules_doc = quote(70000)
+    rules_doc.vendor.name = None  # fails validation, so the ladder escalates to the LLM
+    llm_doc = quote(70000)
+    llm_doc.line_items[0].base_price = 65000
+    rules_doc.line_items[0].base_price = 70000
+    rules = Fake("rules", 1, rules_doc)
+    llm = Fake(AzureOpenAIEngine.name, 4, llm_doc)
+    out = Orchestrator([rules, llm]).run(ctx(1), Complexity.EASY, DocType.QUOTATION)
+    assert not out.accepted and any("machine price" in i.message for i in out.best.validation.issues)
 
 
 def test_agreeing_second_opinion_keeps_the_result():

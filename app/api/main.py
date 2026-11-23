@@ -5,7 +5,7 @@ import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -39,9 +39,38 @@ app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"], allo
 
 
 # ---------- serializers ----------
-def doc_summary(d: Document) -> dict:
+BUSY = ("received", "processing")
+
+
+def packet_progress(session: Session, parent_ids: list[int]) -> dict[int, dict]:
+    """For merged PDFs: how many of their quotes are finished, for the progress bar."""
+    if not parent_ids:
+        return {}
+    rows = session.execute(select(Document.parent_id, Document.status, func.count()).where(
+        Document.parent_id.in_(parent_ids)).group_by(Document.parent_id, Document.status)).all()
+    out: dict[int, dict] = {}
+    for pid, status, n in rows:
+        p = out.setdefault(pid, {"total": 0, "done": 0})
+        p["total"] += n
+        p["done"] += 0 if status in BUSY else n
+    return out
+
+
+def progress_of(session: Session, ids: list[int]) -> dict[int, tuple[str | None, int | None]]:
+    from app.models import DocumentProgress
+
+    if not ids:
+        return {}
+    return {p.document_id: (p.stage, p.percent)
+            for p in session.scalars(select(DocumentProgress).where(DocumentProgress.document_id.in_(ids)))}
+
+
+def doc_summary(d: Document, packet: dict | None = None, prog: tuple | None = None) -> dict:
     rec = d.record
+    stage, percent = prog if prog and d.status in BUSY else (None, None)
     return {
+        "stage": stage, "progress": percent,
+        "packet_progress": packet,
         "id": d.id, "filename": d.filename, "mime_type": d.mime_type, "source": d.source, "status": d.status,
         "doc_type": d.doc_type, "complexity": d.complexity, "complexity_score": d.complexity_score,
         "final_engine": d.final_engine, "confidence": d.confidence, "total_cost_usd": d.total_cost_usd,
@@ -55,7 +84,13 @@ def doc_summary(d: Document) -> dict:
 
 
 def doc_detail(d: Document) -> dict:
-    return doc_summary(d) | {
+    from sqlalchemy.orm import object_session
+
+    packet = ({"total": len(d.children), "done": sum(1 for c in d.children if c.status not in BUSY)}
+              if d.children else None)
+    session = object_session(d)
+    prog = progress_of(session, [d.id] + [c.id for c in d.children if c.status in BUSY]) if session else {}
+    return doc_summary(d, packet, prog.get(d.id)) | {
         "identification_confidence": d.identification_confidence,
         "complexity_reasons": d.complexity_reasons, "features": d.features, "size_bytes": d.size_bytes,
         "email": {"subject": d.email.subject, "sender": d.email.sender, "received_at": d.email.received_at,
@@ -71,7 +106,7 @@ def doc_detail(d: Document) -> dict:
         "reviews": [{"action": r.action, "reviewer": r.reviewer, "comment": r.comment, "changes": r.changes,
                      "created_at": r.created_at} for r in d.reviews],
         "parent": {"id": d.parent.id, "filename": d.parent.filename} if d.parent else None,
-        "children": [doc_summary(c) for c in d.children],
+        "children": [doc_summary(c, None, prog.get(c.id)) for c in d.children],
         "packet": packet_summary(d) if d.children else None,
     }
 
@@ -169,7 +204,9 @@ def list_documents(
     total = session.scalar(select(func.count()).select_from(stmt.subquery()))
     order = (Document.page_start, Document.id) if parent_id is not None else (Document.created_at.desc(), Document.id.desc())
     rows = session.scalars(stmt.order_by(*order).limit(limit).offset(offset)).all()
-    return {"total": total, "items": [doc_summary(d) for d in rows]}
+    packets = packet_progress(session, [d.id for d in rows if d.status == "split"])
+    progress = progress_of(session, [d.id for d in rows if d.status in BUSY])
+    return {"total": total, "items": [doc_summary(d, packets.get(d.id), progress.get(d.id)) for d in rows]}
 
 
 @app.get("/api/review-queue")
@@ -276,10 +313,13 @@ class DealerIn(BaseModel):
     phones: list[str] = []
     domains: list[str] = []
     aliases: list[str] = []
+    region: str | None = None
+    cebdm: str | None = None
 
 
 def _dealer_out(d: Dealer) -> dict:
-    return {"id": d.id, "name": d.name, "phones": d.phones, "domains": d.domains, "aliases": d.aliases, "source": d.source}
+    return {"id": d.id, "name": d.name, "phones": d.phones, "domains": d.domains, "aliases": d.aliases,
+            "region": d.region, "cebdm": d.cebdm, "source": d.source}
 
 
 @app.get("/api/dealers")
@@ -300,6 +340,7 @@ def upsert_dealer(body: DealerIn, session: Session = Depends(get_session)) -> di
     d.phones = sorted({_re.sub(r"\D", "", p) for p in body.phones if len(_re.sub(r"\D", "", p)) in (7, 10)})
     d.domains = sorted({x.strip().lower().removeprefix("www.") for x in body.domains if x.strip()})
     d.aliases = sorted({a.strip() for a in body.aliases if a.strip()})
+    d.region, d.cebdm = (body.region or "").strip() or None, (body.cebdm or "").strip() or None
     session.commit()
     return _dealer_out(d)
 
@@ -312,6 +353,17 @@ def delete_dealer(dealer_id: int, session: Session = Depends(get_session)) -> di
     session.delete(d)
     session.commit()
     return {"deleted": dealer_id}
+
+
+@app.get("/api/export/quotes.xlsx")
+def export_quotes(request: Request, status: list[str] = Query(default=[]), session: Session = Depends(get_session)) -> Response:
+    """The CE team's KTC CE Quotes table: one row per quoted machine (extracted, approved and in-review by default)."""
+    from app import export
+    from app.service import cost_lookup
+
+    table = export.rows(session, str(request.base_url), status or None, cost_lookup(session))
+    return Response(export.to_xlsx(table), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="KTC CE Quotes.xlsx"'})
 
 
 @app.get("/api/price-files")

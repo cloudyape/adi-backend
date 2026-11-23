@@ -16,6 +16,16 @@ SERIES_BY_PREFIX = {
     "SVL": "S Series", "SSV": "S Series", "KX": "K Series", "U": "U Series",
     "B": "B Series", "BX": "BX Series", "L": "L Series", "LX": "LX Series", "MX": "MX Series",  # not M: M62 is a TLB
 }
+# The series codes the CE team reports with (KTC CE Quotes): track loaders S, compact track loaders SC,
+# excavators (KX, K008, U-series) K, wheel loaders R, skid steers SL.
+KTC_SERIES_BY_PREFIX = {"SVL": "S", "SCL": "SC", "KX": "K", "K": "K", "U": "K", "R": "R", "SSV": "SL"}
+
+
+def ktc_series(model: str | None) -> str | None:
+    m = re.match(r"[A-Z]+", normalize(model or "").upper())
+    return KTC_SERIES_BY_PREFIX.get(m.group(0)) if m else None
+
+
 PRINTED_SERIES = re.compile(r"\b([A-Z]{1,3}) Series\s+([A-Z]{1,4}-?\d[A-Z0-9-]*)")
 # Codes that look like models but are attachments, options or part numbers
 NOT_A_MACHINE = re.compile(r"^(K\d{4}|DCU\d|S\d{4}|AP-)")

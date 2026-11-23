@@ -81,3 +81,33 @@ def test_over_long_values_are_clipped_not_fatal():
     from app.models import _clip_strings
     _clip_strings(None, None, row)
     assert len(row.hsn_sac) == 16 and len(row.unit) == 32
+
+
+def test_pdf_helpers_are_safe_from_many_threads(sample_dir):
+    """PDFium isn't thread-safe; the app serialises it, so 8 workers reading PDFs at once never corrupt a load."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from app.pipeline.pdfpages import extract_pages, page_count
+
+    path = sample_dir / "invoice_digital.pdf"
+    with ThreadPoolExecutor(8) as ex:
+        results = list(ex.map(lambda _: (page_count(path), len(extract_pages(path, 1, 1))), range(64)))
+    assert all(n == 1 and size > 0 for n, size in results)
+
+
+def test_empty_or_fake_pdf_fails_once_with_a_plain_reason():
+    with session_scope() as s:
+        doc, _ = store_document(s, b"", "empty.pdf", "application/pdf")
+        s.flush()
+        empty_id = doc.id
+        doc, _ = store_document(s, b"<html>not a pdf</html>", "fake.pdf", "application/pdf")
+        s.flush()
+        fake_id = doc.id
+    for doc_id in (empty_id, fake_id):
+        worker.enqueue(doc_id)
+    while worker.run_once():
+        pass
+    with session_scope() as s:
+        assert "empty" in s.get(Document, empty_id).error and "not a PDF" in s.get(Document, fake_id).error
+        assert s.get(Document, empty_id).status == DocStatus.FAILED
+        assert all(j.attempts == 1 for j in s.query(Job).filter(Job.document_id.in_([empty_id, fake_id])))

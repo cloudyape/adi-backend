@@ -40,8 +40,8 @@ class Document(Base):
     parent_id: Mapped[int | None] = mapped_column(ForeignKey("documents.id", ondelete="CASCADE"), index=True)
     page_start: Mapped[int | None] = mapped_column(Integer)
     page_end: Mapped[int | None] = mapped_column(Integer)
-    page_texts: Mapped[list | None] = mapped_column(JSONType)
-    text_source: Mapped[str | None] = mapped_column(String(16))  # where page_texts came from: azure | ocr  # OCR text already read while splitting (reused)
+    page_texts: Mapped[list | None] = mapped_column(JSONType)  # OCR text already read while splitting (reused)
+    text_source: Mapped[str | None] = mapped_column(String(16))  # where page_texts came from: azure | ocr
     source: Mapped[str] = mapped_column(String(32), default="email")  # email | email_body | upload
     filename: Mapped[str] = mapped_column(String(512))
     mime_type: Mapped[str] = mapped_column(String(128))
@@ -260,9 +260,23 @@ class Dealer(Base):
     phones: Mapped[list] = mapped_column(JSONType, default=list)  # digits only, 10 or 7 digits
     domains: Mapped[list] = mapped_column(JSONType, default=list)  # e.g. floridacoasteq.com
     aliases: Mapped[list] = mapped_column(JSONType, default=list)  # other spellings seen on documents
+    region: Mapped[str | None] = mapped_column(String(64))  # Sales Region in reports, e.g. Southeast
+    cebdm: Mapped[str | None] = mapped_column(String(128))  # the CE business development manager for the dealer
     source: Mapped[str] = mapped_column(String(16), default="manual")  # manual | learned
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
+
+
+class DocumentProgress(Base):
+    """What processing is doing now, for the progress bar. Its own table on purpose: the worker's transaction
+    holds a lock on the documents row while it works, so progress written there would wait on itself."""
+
+    __tablename__ = "document_progress"
+
+    document_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    stage: Mapped[str | None] = mapped_column(String(120))
+    percent: Mapped[int | None] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 # ---- safety net: never let an over-long extracted value crash a save ----
 def _clip_strings(_mapper, _connection, target) -> None:

@@ -180,3 +180,36 @@ def test_dealer_name_rules():
 def test_us_dates_are_month_first(line, expected):
     d, _ = run(f"Acme Kubota\nSPRINGFIELD, TN 37064\nDate: {line}\nKubota KX040-5R3AP $72,304.00")
     assert d.document_date == expected
+
+
+def test_word_quote_and_new_money_notations(tmp_path):
+    """A quote typed in Word is read; reductions written as 13004.92-, <4200> or $(500) are negative; "$ -" is zero."""
+    import zipfile
+
+    from app.pipeline.engines.us_quote import money_values
+    from app.pipeline.preprocess import DOCX_MIME, analyze
+
+    xml = ('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+           '<w:p><w:r><w:t>Example Tractor Co.</w:t></w:r></w:p>'
+           '<w:tbl><w:tr><w:tc><w:p><w:r><w:t>KX057-5R3A</w:t></w:r></w:p></w:tc>'
+           '<w:tc><w:p><w:r><w:t>$84,000.00</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>')
+    path = tmp_path / "quote.docx"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("word/document.xml", xml)
+    ctx = analyze(path, DOCX_MIME, "quote.docx")
+    assert "Example Tractor Co." in ctx.text and "KX057-5R3A  $84,000.00" in ctx.text
+    assert money_values("TRADE 22000.00-") == [-22000.0] and money_values("Cash discount <4200>") == [-4200.0]
+    assert money_values("Rebate $(500.00)") == [-500.0] and money_values("Bucket $ -") == [0.0]
+
+
+def test_zero_value_options_are_kept_and_negative_lines_subtracted():
+    from app.pipeline.engines.us_quote import parse_items
+
+    lines = ["QTY DESCRIPTION UNIT PRICE TOTAL",
+             "1 SVL75-3HFWVRCC COMPACT TRACK LOADER $70,000.00 $70,000.00",
+             "1 K6704A Telematics Wiring Harness $0.00 $0.00",
+             "1 AP-SB72 72 IN BUCKET $2,500.00 $2,500.00",
+             "DSB-2026-061 Promo ($2,800.00)"]
+    parsed = parse_items(lines)
+    li = parsed.items[0]
+    assert [o.price for o in li.options] == [0.0, 2500.0] and parsed.deductions[0][1] == 2800.0

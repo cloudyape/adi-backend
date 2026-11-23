@@ -79,7 +79,7 @@ def test_rules_engine_email_body(sample_dir):
 def _good() -> ExtractedDocument:
     return ExtractedDocument(
         document_type=DocType.INVOICE, document_number="A-1", document_date="2025-08-01", currency="INR",
-        vendor=Party(name="V", gstin=VENDOR_GSTIN), buyer=Party(name="B", gstin=BUYER_GSTIN),
+        vendor=Party(name="Vendor Traders Pvt Ltd", gstin=VENDOR_GSTIN), buyer=Party(name="B", gstin=BUYER_GSTIN),
         line_items=[LineItem(description="x", quantity=2, unit_price=50, amount=100)],
         subtotal=100, igst=18, tax_total=18, total=118,
     )

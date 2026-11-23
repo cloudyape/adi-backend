@@ -107,6 +107,8 @@ def run_job(job_id: int, doc_id: int, attempt: int) -> str:
             doc = process_document(session, doc_id, enqueue=enqueue)
             if doc.status == DocStatus.FAILED:
                 error = doc.error or "processing failed"
+                if error.startswith("Unreadable file"):
+                    error = None  # a bad input file won't get better by retrying; it's already failed with its reason
             else:
                 log.info("document %s -> %s via %s ($%.4f)", doc_id, doc.status, doc.final_engine, doc.total_cost_usd or 0)
     except Exception as exc:  # noqa: BLE001 - database or infrastructure trouble: retry

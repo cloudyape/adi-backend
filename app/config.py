@@ -74,8 +74,8 @@ class Settings(BaseSettings):
     accept_confidence: float = 0.85  # accept an engine's result at/above this validation score
     amount_tolerance: float = 1.0  # absolute currency tolerance for arithmetic checks
     max_cost_per_document_usd: float = 0.25  # stop escalating once a document has cost this much
-    # Second opinion from the LLM before auto-accepting a rules result of this many pages or more (0 = off)
-    cross_check_min_pages: int = 2
+    # Two independent reads (rules and LLM) must agree before auto-accepting a quote of this many pages or more (0 = off)
+    cross_check_min_pages: int = 1
 
 
 @lru_cache

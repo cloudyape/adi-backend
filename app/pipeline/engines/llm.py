@@ -43,7 +43,12 @@ def _obj(props: dict) -> dict:
     return {"type": "object", "additionalProperties": False, "required": list(props), "properties": props}
 
 
-PARTY = _obj({"name": _n("string"), "address": _n("string"), "phone": _n("string"), "email": _n("string")})
+PARTY = _obj({"name": _n("string"), "address": _n("string"), "state": _n("string"), "phone": _n("string"),
+              "email": _n("string")})
+DEDUCTION_KINDS = ["discount", "rebate", "cash_discount", "promo", "trade_in", "down_payment", "payoff", "other"]
+DEDUCTION = _obj({"label": {"type": "string"}, "amount": {"type": "number"},
+                  "kind": {"type": "string", "enum": DEDUCTION_KINDS}})
+PRICE_CUTS = {"discount", "rebate", "cash_discount", "promo"}
 OPTION = _obj({"code": _n("string"), "description": {"type": "string"}, "price": _n("number")})
 MACHINE = _obj({
     "series": _n("string"), "model": _n("string"), "description": _n("string"), "quantity": _n("number"),
@@ -61,6 +66,7 @@ SCHEMA = _obj({
     "machines": {"type": "array", "items": MACHINE},
     "subtotal": _n("number"),
     "discount_total": _n("number"),
+    "deductions": {"type": "array", "items": DEDUCTION},
     "tax_total": _n("number"),
     "fees_total": _n("number"),
     "trade_in": _n("number"),
@@ -80,16 +86,42 @@ Return JSON matching the schema. Rules:
 - dealer = the selling dealership from the letterhead (not Kubota, not the customer, not a finance company).
 - document_number = the document's own number exactly as printed (Quote #, Quote Number, Order #, Deal #,
   Invoice #, Reference Number), including prefixes such as Q-0525-DELAND-041998. Not a customer, stock or serial number.
-- document_date = the quote/order date as YYYY-MM-DD (US dates are month/day/year). Not the expiry date.
+- document_date = the quote/order date as YYYY-MM-DD (US dates are month/day/year): the date next to the quote
+  number or labelled Date / Quote Date / Order Date. Not the expiry or valid-until date, not a print timestamp
+  ("Printed", time of day), not a signature or delivery date, not a finance payment date.
 - machines = the main units being sold (tractor, excavator, track loader, mower...). model = the model code
   (e.g. KX040-4R3A, SVL75-3HW, L3902DT). series = the family if printed. base_price = what the customer pays for
   the unit before options: when a line shows list/MSRP and a discounted price, list_price = list, base_price = discounted.
 - options = attachments/implements/options with their own line and price (customer price, not list). Include
-  zero-priced lines with price 0. Do not repeat the machine itself as an option.
+  zero-priced lines ($0.00, "N/C", "included") with price 0: they are part of the quote. Do not repeat the machine
+  itself as an option, and never put a discount, rebate, trade-in, tax or fee in options.
+- quantity = number of identical units on the line (default 1); base_price and option prices are per unit.
+- deductions = EVERY reduction printed on the quote, each with a POSITIVE amount (they are subtracted, never added):
+  discount / multi-unit / dealer discount -> "discount"; rebate, Kubota or manufacturer program -> "rebate";
+  cash discount, cash rebate, cash incentive (a price reduction for paying cash) -> "cash_discount";
+  promo or program codes (DSB-..., Q2 promo) -> "promo"; trade-in allowance -> "trade_in";
+  cash down, down payment, deposit -> "down_payment" (a payment, not a price cut); loan payoff -> "payoff".
+  Amounts printed as (1,000.00), -1,000.00 or $-1,000 are reductions. "Total Cash Price" is a TOTAL, not a deduction.
+- customer.state = the two-letter state of the customer's address.
+- Reductions come in many notations: (1,000.00), -1,000.00, $-1,000, 1000.00- (trailing minus), <1000>, or a line
+  with quantity -1 and a negative amount in a Disc/Rebate column. All of them are deductions.
+- When the price columns are list/MSRP then customer/"our"/discounted price, the discount is ALREADY inside the
+  customer price: base_price and option prices are the customer prices; still list the printed savings in
+  deductions/discount_total, but never subtract it a second time from the subtotal or total you report.
+- Cash vs finance: when the quote shows both a cash and a finance price/column/scenario, use the CASH figures.
+  Insurance, finance doc fees and payment estimates that only appear in a finance block are not part of the total.
+- Lines printed "Included", "Inc.", "N/C" or "$ -" are options with price 0.
+- Two printed totals for different tax treatments (standard rate vs "new construction tax cap"): use the tax-cap total.
+- total includes sales tax AND fees (doc, title, UCC, setup, freight, tire/battery fees); fees_total = all those fees.
+- When the only printed total is after a trade-in, down payment or payoff, set total = null unless a pre-trade total
+  (e.g. "Total Cash Price", "Total Price") is printed, and record the trade/down payment in deductions.
+- Pages that are Kubota-to-dealer invoices, dealer cost/margin worksheets, target-fund requests or finance portal
+  screens are not customer quotes: document_kind "other".
 - total = the final amount the customer pays including tax and fees, before trade-in payoff or financing
   (Total Amount Due, Grand Total, Total Cash Price, Balance Due, Total Delivered Price). total_label = its label as printed.
-- subtotal, tax_total, fees_total (doc/title/setup/freight/processing fees), discount_total (multi-unit or other
-  discounts as a positive number), trade_in (trade allowance as a positive number): only when printed.
+- subtotal = pre-tax equipment price after discounts (machine + options - discounts), tax_total = sales tax,
+  fees_total = doc/title/UCC/setup/freight/processing fees, discount_total = the sum of the discount, rebate,
+  cash_discount and promo deductions (positive), trade_in = trade allowance (positive): only when printed.
 - Never invent values. Use null when a value is missing or unreadable. Numbers are plain numbers (99623.0).
 - document_kind: quote, sales_order, invoice, bill_of_sale, purchase_order, finance (finance calculator/contract),
   credit_application, warranty, terms (terms & conditions), other.
@@ -227,6 +259,13 @@ def to_document(data: dict) -> ExtractedDocument:
             unit_price=unit, amount=None if unit is None else round(unit * qty, 2)))
     d = data.get("dealer") or {}
     c = data.get("customer") or {}
+    deductions = [{"label": _clean(x.get("label")) or x.get("kind"), "amount": abs(float(x.get("amount") or 0)),
+                   "kind": x.get("kind")} for x in data.get("deductions") or [] if x.get("amount")]
+    cuts = round(sum(x["amount"] for x in deductions if x["kind"] in PRICE_CUTS), 2) or None
+    trade = round(sum(x["amount"] for x in deductions if x["kind"] == "trade_in"), 2) or None
+    discount = data.get("discount_total")
+    discount = abs(discount) if discount else cuts
+    state = (_clean(c.get("state")) or "").upper()[:2] or None
     return ExtractedDocument(
         document_type=KIND_TO_TYPE.get(kind, DocType.OTHER),
         document_number=_clean(data.get("document_number")),
@@ -234,10 +273,12 @@ def to_document(data: dict) -> ExtractedDocument:
         valid_until=parse_date(data.get("valid_until"), dayfirst=False),
         currency=_clean(data.get("currency")) or "USD",
         vendor=Party(name=_clean(d.get("name")), address=_clean(d.get("address")), phone=_clean(d.get("phone")), email=_clean(d.get("email"))),
-        buyer=Party(name=_clean(c.get("name")), address=_clean(c.get("address")), phone=_clean(c.get("phone")), email=_clean(c.get("email"))),
-        line_items=lines,
-        subtotal=data.get("subtotal"), discount_total=data.get("discount_total"), tax_total=data.get("tax_total"),
-        other_charges=data.get("fees_total"), trade_in=data.get("trade_in"), total=data.get("total"),
+        buyer=Party(name=_clean(c.get("name")), address=_clean(c.get("address")), phone=_clean(c.get("phone")),
+                    email=_clean(c.get("email")), state=state),
+        line_items=lines, deductions=deductions,
+        subtotal=data.get("subtotal"), discount_total=discount, tax_total=data.get("tax_total"),
+        other_charges=data.get("fees_total"), trade_in=abs(data["trade_in"]) if data.get("trade_in") else trade,
+        total=data.get("total"),
         notes=_clean(data.get("notes")),
     )
 
@@ -278,16 +319,19 @@ class AzureOpenAIEngine:
         if ctx.is_image or not text.strip():
             return True
         f = ctx.features()
-        scanned = f["text_layer_pages"] < f["page_count"]
-        weak = (f["mean_ocr_confidence"] or 100) < 80 or f["garbled_ratio"] > 0.15
-        return scanned and (weak or not ctx.cache.get("azure_text"))
+        # Any scanned or photographed page: OCR loses handwriting, column alignment and struck-out lines,
+        # so the model always sees the page itself (up to ADI_AOAI_MAX_IMAGES pages).
+        return f["text_layer_pages"] < f["page_count"]
 
     def extract(self, ctx: DocumentContext, doc_type_hint: DocType | None = None) -> EngineResult:
         s = get_settings()
         client = AzureOpenAIClient(self.transport)
         text = self._source_text(ctx)
         text_part = text[: s.aoai_max_text_chars] or "(no text could be read; use the images)"
-        content: list[dict] = [{"type": "text", "text": f"File: {ctx.filename}\n\nOCR text:\n{text_part}"}]
+        known = [d.name for d in ctx.cache.get("dealers") or []][:300]
+        dealers_hint = ("\n\nKnown dealers (if the selling dealer is one of these, return its name exactly as listed):\n"
+                        + "\n".join(f"- {n}" for n in known)) if known else ""
+        content: list[dict] = [{"type": "text", "text": f"File: {ctx.filename}{dealers_hint}\n\nOCR text:\n{text_part}"}]
         images = 0
         if self._needs_images(ctx, text):
             for img in ctx.page_images(s.aoai_max_images):

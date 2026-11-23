@@ -150,3 +150,20 @@ def test_dealer_quote_end_to_end_and_review_derives_margin(client):
     body = client.post(f"/api/documents/{doc_id}/review", json={"action": "correct", "data": data}).json()
     new = body["record"]["data"]
     assert new["line_items"][0]["margin_amount"] == 62100 and new["margin_amount"] == 62100 and new["margin_percent"] == 6
+
+
+def test_ktc_export_has_the_team_columns(client):
+    import io
+
+    import openpyxl
+    from tests.samples import dealer_quote_pdf
+
+    client.post("/api/documents/upload", files={"files": ("export_quote.pdf", dealer_quote_pdf() + b"\n%export", "application/pdf")})
+    r = client.get("/api/export/quotes.xlsx")
+    assert r.status_code == 200
+    ws = openpyxl.load_workbook(io.BytesIO(r.content)).active
+    header = [c.value for c in ws[1]]
+    assert header[:18] == ["Quote Date", "Series", "Model", "Options", "Base Price", "Discount", "Subtotal",
+                           "Sales Tax / Fee", "Total Price", "Margin by $", "Margin by %", "CEBDM", "Dealer Name",
+                           "Customer Name", "Customer State", "Sales Region", "Attachment URL", "Comments/Notes"]
+    assert ws.max_row >= 2 and ws.cell(2, 17).hyperlink is not None

@@ -23,6 +23,8 @@ log = logging.getLogger(__name__)
 PDF_MIME = "application/pdf"
 IMAGE_MIMES = {"image/png", "image/jpeg", "image/jpg", "image/tiff", "image/webp", "image/bmp", "image/gif"}
 TEXT_MIMES = {"text/plain", "text/html", "text/csv"}
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+LEGACY_XLS_MIME = "application/vnd.ms-excel"
 EXCEL_MIMES = {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-excel.sheet.macroenabled.12"}
 
 
@@ -80,7 +82,7 @@ class DocumentContext:
 
     @property
     def is_text(self) -> bool:
-        return self.mime_type in TEXT_MIMES or self.mime_type in EXCEL_MIMES
+        return self.mime_type in TEXT_MIMES or self.mime_type in EXCEL_MIMES or self.mime_type == DOCX_MIME
 
     @property
     def page_count(self) -> int:
@@ -105,11 +107,15 @@ class DocumentContext:
             if self.is_pdf:
                 import pypdfium2 as pdfium
 
-                pdf = pdfium.PdfDocument(str(self.path))
+                from app.pipeline.pdfpages import PDFIUM_LOCK
+
                 limit = 50  # rendering is only for quality checks and OCR; cap memory use
-                self._page_images = [
-                    pdf[i].render(scale=dpi / 72).to_pil().convert("RGB") for i in range(min(len(pdf), limit))
-                ]
+                with PDFIUM_LOCK:  # pdfium is not thread-safe
+                    pdf = pdfium.PdfDocument(str(self.path))
+                    self._page_images = [
+                        pdf[i].render(scale=dpi / 72).to_pil().convert("RGB") for i in range(min(len(pdf), limit))
+                    ]
+                    pdf.close()
             elif self.is_image:
                 img = Image.open(self.path)
                 frames = []
@@ -342,6 +348,33 @@ def excel_text(path: Path) -> list[str]:
     return sheets
 
 
+def docx_text(path: Path) -> str:
+    """Word document text: paragraphs in order, table rows as one line each (cells separated by spaces)."""
+    import zipfile
+    from xml.etree import ElementTree
+
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    with zipfile.ZipFile(path) as z:
+        root = ElementTree.fromstring(z.read("word/document.xml"))
+    body = root.find("w:body", ns)
+    lines: list[str] = []
+
+    def para(p) -> str:
+        return "".join(t.text or "" for t in p.iter(f"{{{ns['w']}}}t")).strip()
+
+    for el in list(body) if body is not None else []:
+        tag = el.tag.split("}")[1]
+        if tag == "p":
+            if (t := para(el)):
+                lines.append(t)
+        elif tag == "tbl":
+            for row in el.iter(f"{{{ns['w']}}}tr"):
+                cells = [" ".join(filter(None, (para(p) for p in tc.iter(f"{{{ns['w']}}}p")))) for tc in row.iter(f"{{{ns['w']}}}tc")]
+                if any(cells):
+                    lines.append("  ".join(c for c in cells if c))
+    return "\n".join(lines)
+
+
 def analyze(path: Path, mime_type: str, filename: str, ocr_cache: list[str] | None = None,
             cache_is_azure: bool = False) -> DocumentContext:
     """`ocr_cache`: per-page OCR text read earlier (when a merged PDF was split) so scans aren't OCR'd twice.
@@ -350,6 +383,10 @@ def analyze(path: Path, mime_type: str, filename: str, ocr_cache: list[str] | No
 
     if mime_type in EXCEL_MIMES:
         ctx.pages = [PageInfo(i, t, "text_layer") for i, t in enumerate(excel_text(path), start=1)] or [PageInfo(1)]
+        return ctx
+
+    if mime_type == DOCX_MIME:
+        ctx.pages = [PageInfo(1, docx_text(path), "text_layer")]
         return ctx
 
     if ctx.is_text:

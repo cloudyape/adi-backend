@@ -44,6 +44,7 @@ class Party(BaseModel):
     pan: str | None = None
     email: str | None = None
     phone: str | None = None
+    state: str | None = Field(None, description="Two-letter US state of the address")
 
 
 class OptionItem(BaseModel):
@@ -92,6 +93,7 @@ class ExtractedDocument(BaseModel):
     shipping: float | None = None
     other_charges: float | None = Field(None, description="Doc, title, UCC, processing, setup and similar fees")
     trade_in: float | None = Field(None, description="Trade-in allowance credited against the sale (positive number)")
+    deductions: list[dict] = Field(default_factory=list, description="Every reduction printed: {label, amount (positive), kind}")
     round_off: float | None = None
     total: float | None = Field(None, description="Grand total payable")
     payment_terms: str | None = None
