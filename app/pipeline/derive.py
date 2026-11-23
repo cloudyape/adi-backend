@@ -6,8 +6,10 @@ At quote level, the basis is the sum of the line bases, else the subtotal.
 """
 from __future__ import annotations
 
+import re
+
 from app.pipeline.kubota import enrich_models, part_code
-from app.schemas import ExtractedDocument, LineItem
+from app.schemas import ExtractedDocument, LineItem, OptionItem
 
 
 def line_basis(li: LineItem) -> float | None:
@@ -50,10 +52,60 @@ def pre_trade_total(doc: ExtractedDocument) -> str | None:
     return None
 
 
+# Lines that are never options: serial / stock / VIN labels, column headers, bare numbers or punctuation
+JUNK_OPTION = re.compile(r"^\s*(\d+\s+)?(serial(\s*(no\.?|number|#))?|s/?n|stock(\s*(no\.?|#))?|vin|pin|hours?|"
+                         r"qty|item|description|price|amount|n/?a)\s*[:#]?\s*[A-Z0-9-]*\s*$|^[\W\d\s]*$", re.I)
+
+
+def tidy_items(doc: ExtractedDocument) -> list[str]:
+    """Every quote line ends up in one place: machines are line items; attachments, options, warranties and
+    $0 lines are options of the machine above them. Fixes engines that list an attachment as a second machine
+    ("K7910A KX040 HYD THUMB KIT") or keep stray serial-number lines as options."""
+    from app.pipeline.kubota import is_machine
+
+    notes: list[str] = []
+    if not doc.line_items:
+        return notes
+    kept: list[LineItem] = []
+    for li in doc.line_items:
+        li.options = [o for o in li.options if o.name and not JUNK_OPTION.match(o.name)
+                      and not (o.price in (None, 0) and SERIAL_ONLY.match(o.name))]
+        machine = is_machine(li.model)
+        key = re.sub(r"[^A-Z0-9]", "", (li.model or "").upper())
+        if machine and any(is_machine(k.model) and len(re.sub(r"[^A-Z0-9]", "", k.model.upper())) > len(key)
+                           and re.sub(r"[^A-Z0-9]", "", k.model.upper()).startswith(key) for k in kept):
+            machine = False  # "KX040 ... THUMB KIT" after "KX040-5R3TP": an attachment for that machine
+        if not machine and kept and any(is_machine(k.model) for k in kept):
+            owner = next(k for k in reversed(kept) if is_machine(k.model))
+            price = li.base_price if li.base_price is not None else (li.unit_price if li.unit_price is not None else li.amount)
+            name = " ".join(x for x in (li.model if li.model and li.model not in (li.description or "") else None,
+                                        li.description) if x) or "Attachment"
+            owner.options.append(OptionItem(name=name[:160], price=price))
+            owner.options.extend(li.options)
+            if owner.amount is not None and li.amount:
+                owner.amount = round(owner.amount + li.amount, 2)
+            notes.append(f"'{name[:40]}' listed as an option of {owner.model}")
+            continue
+        kept.append(li)
+    doc.line_items = kept
+    for li in doc.line_items:  # same option twice (read from two pages)
+        seen, unique = set(), []
+        for o in li.options:
+            key = (re.sub(r"\W", "", (o.name or "").lower())[:40], o.price)
+            if key not in seen:
+                seen.add(key)
+                unique.append(o)
+        li.options = unique
+    return notes
+
+
+SERIAL_ONLY = re.compile(r"^\s*(\(?(s/?n|serial)[:#\s]*\)?)?\s*[A-Z0-9-]{8,}\s*\)?\s*$", re.I)
+
+
 def derive(doc: ExtractedDocument) -> list[str]:
     """Mutates `doc`; returns notes describing what was calculated."""
     enrich_models(doc)
-    notes = []
+    notes = tidy_items(doc)
     if (note := pre_trade_total(doc)):
         notes.append(note)
     for i, li in enumerate(doc.line_items):

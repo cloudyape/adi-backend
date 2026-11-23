@@ -17,22 +17,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models import Dealer, Document
-from app.pipeline.kubota import ktc_series
+from app.pipeline.kubota import is_machine, ktc_series
 from app.schemas import DocStatus
 
 COLUMNS = ["Quote Date", "Series", "Model", "Options", "Base Price", "Discount", "Subtotal", "Sales Tax / Fee",
            "Total Price", "Margin by $", "Margin by %", "CEBDM", "Dealer Name", "Customer Name", "Customer State",
            "Sales Region", "Attachment URL", "Comments/Notes", "Machine Price", "Options Total", "Status", "Document ID"]
-
-
-WARRANTY_CODE = re.compile(r"\d\s*-?\s*YR|\bEW\b|WARR|PROTECT|ORANGE|\bPLAN\b|EXT", re.I)
-
-
-def is_machine(model: str | None) -> bool:
-    """A real machine model (SVL75-3HFWVRCC, KX057-5R3AP), not an extended-warranty / protection code
-    that starts the same way (SVL651YR = SVL65 1-year warranty)."""
-    return (bool(model) and bool(ktc_series(model)) and not WARRANTY_CODE.search(model) and len(model) >= 4
-            and not re.search(r"[A-Z]{6,}", model.upper().replace("-", "")[3:]))  # KX080HYDTHUMBKIT
 
 
 def _equipment_price(li: dict) -> float | None:
@@ -120,7 +110,40 @@ def rows(session: Session, base_url: str, statuses: list[str] | None = None, cos
     return out
 
 
-def to_xlsx(table: list[dict]) -> bytes:
+LINE_COLUMNS = ["Document ID", "File", "Dealer Name", "Quote No.", "Quote Date", "Line", "Type", "Model / Code",
+                "Description", "Qty", "Price", "Status"]
+
+
+def quote_lines(session: Session, statuses: list[str] | None = None) -> list[dict]:
+    """Every line of every quote's item table, flat and in order: each machine, then its options and attachments
+    (including $0 lines)."""
+    statuses = statuses or [DocStatus.EXTRACTED, DocStatus.APPROVED, DocStatus.NEEDS_REVIEW]
+    docs = session.scalars(select(Document).where(Document.status.in_(statuses))
+                           .options(selectinload(Document.record)).order_by(Document.id)).all()
+    out = []
+    for doc in docs:
+        if not doc.record:
+            continue
+        data = doc.record.data or {}
+        n = 0
+        common = {"Document ID": doc.id, "File": doc.filename, "Dealer Name": (data.get("vendor") or {}).get("name"),
+                  "Quote No.": data.get("document_number"),
+                  "Quote Date": date.fromisoformat(data["document_date"]) if data.get("document_date") else None,
+                  "Status": doc.status}
+        for li in data.get("line_items") or []:
+            n += 1
+            price = li.get("base_price") if li.get("base_price") is not None else li.get("unit_price")
+            out.append({**common, "Line": n, "Type": "Machine",
+                        "Model / Code": li.get("model"), "Description": li.get("description"),
+                        "Qty": li.get("quantity"), "Price": _r(price)})
+            for o in li.get("options") or []:
+                n += 1
+                out.append({**common, "Line": n, "Type": "Option", "Model / Code": None,
+                            "Description": o.get("name"), "Qty": None, "Price": _r(o.get("price"))})
+    return out
+
+
+def to_xlsx(table: list[dict], lines: list[dict] | None = None) -> bytes:
     import openpyxl
     from openpyxl.styles import Font
 
@@ -142,6 +165,18 @@ def to_xlsx(table: list[dict]) -> bytes:
         for cell in ws[openpyxl.utils.get_column_letter(COLUMNS.index(col) + 1)][1:]:
             cell.number_format = "#,##0.00"
     ws.freeze_panes = "A2"
+    if lines is not None:
+        lw = wb.create_sheet("Quote lines")
+        lw.append(LINE_COLUMNS)
+        for c in lw[1]:
+            c.font = Font(bold=True)
+        for row in lines:
+            lw.append([row.get(c) for c in LINE_COLUMNS])
+        for cell in lw[openpyxl.utils.get_column_letter(LINE_COLUMNS.index("Price") + 1)][1:]:
+            cell.number_format = "#,##0.00"
+        for cell in lw[openpyxl.utils.get_column_letter(LINE_COLUMNS.index("Quote Date") + 1)][1:]:
+            cell.number_format = "yyyy-mm-dd"
+        lw.freeze_panes = "A2"
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()

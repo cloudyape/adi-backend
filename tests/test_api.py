@@ -167,3 +167,6 @@ def test_ktc_export_has_the_team_columns(client):
                            "Sales Tax / Fee", "Total Price", "Margin by $", "Margin by %", "CEBDM", "Dealer Name",
                            "Customer Name", "Customer State", "Sales Region", "Attachment URL", "Comments/Notes"]
     assert ws.max_row >= 2 and ws.cell(2, 17).hyperlink is not None
+    lines = openpyxl.load_workbook(io.BytesIO(r.content))["Quote lines"]
+    kinds = [lines.cell(i, 7).value for i in range(2, lines.max_row + 1)]
+    assert "Machine" in kinds and kinds.count("Option") >= 2  # the sample quote's machine and both options

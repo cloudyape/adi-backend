@@ -357,12 +357,14 @@ def delete_dealer(dealer_id: int, session: Session = Depends(get_session)) -> di
 
 @app.get("/api/export/quotes.xlsx")
 def export_quotes(request: Request, status: list[str] = Query(default=[]), session: Session = Depends(get_session)) -> Response:
-    """The CE team's KTC CE Quotes table: one row per quoted machine (extracted, approved and in-review by default)."""
+    """The CE team's KTC CE Quotes table (one row per quoted machine) plus a "Quote lines" sheet with every line
+    of every quote. Extracted, approved and in-review documents by default."""
     from app import export
     from app.service import cost_lookup
 
     table = export.rows(session, str(request.base_url), status or None, cost_lookup(session))
-    return Response(export.to_xlsx(table), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    lines = export.quote_lines(session, status or None)
+    return Response(export.to_xlsx(table, lines), media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     headers={"Content-Disposition": 'attachment; filename="KTC CE Quotes.xlsx"'})
 
 

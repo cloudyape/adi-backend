@@ -96,6 +96,11 @@ Return JSON matching the schema. Rules:
   zero-priced lines ($0.00, "N/C", "included") with price 0: they are part of the quote. Do not repeat the machine
   itself as an option, and never put a discount, rebate, trade-in, tax or fee in options.
 - quantity = number of identical units on the line (default 1); base_price and option prices are per unit.
+- Capture EVERY line of the item table, top to bottom: the machine, then every attachment, implement, kit, bucket,
+  fork, coupler, thumb, telematics, warranty, protection plan and $0 / "Included" line as options of the machine
+  above them. A line whose code starts like the machine's model (e.g. "K7910A KX040 HYD THUMB KIT") is an
+  option of that machine, not a second machine. A second machine is only a different whole unit with its own
+  model (e.g. a second excavator or loader). Wrapped description text and serial numbers are not separate lines.
 - deductions = EVERY reduction printed on the quote, each with a POSITIVE amount (they are subtracted, never added):
   discount / multi-unit / dealer discount -> "discount"; rebate, Kubota or manufacturer program -> "rebate";
   cash discount, cash rebate, cash incentive (a price reduction for paying cash) -> "cash_discount";

@@ -127,3 +127,24 @@ def test_text_ctx_fields():
     text = "ACME Motors\nQuotation No: Q-77\nModel: XUV 7OO AX7\nOptions: Sunroof 45,000, Dashcam 8,000\nNotes: Ex-showroom Pune"
     d = RulesEngine().extract(DocumentContext(None, "text/plain", "q.txt", [PageInfo(1, text, "text_layer")]), DocType.QUOTATION).document
     assert d.line_items[0].model == "XUV 7OO AX7" and len(d.line_items[0].options) == 2 and d.notes == "Ex-showroom Pune"
+
+
+def test_attachment_listed_as_a_machine_becomes_its_option_and_junk_lines_go():
+    from app.pipeline.derive import tidy_items
+
+    d = ExtractedDocument(line_items=[
+        LineItem(model="KX040-5R3TP", base_price=66603.36, amount=66603.36, options=[
+            OptionItem(name="1 Serial", price=None), OptionItem(name="K7870A QUICK COUPLER", price=1146.08),
+            OptionItem(name="DCU6770 TELEMATICS MODEM", price=0.0)]),
+        LineItem(model="KX040", description="K7910A KX040 HYD THUMB KIT", base_price=3245.20, amount=3245.20),
+    ])
+    notes = tidy_items(d)
+    assert len(d.line_items) == 1 and notes
+    names = [o.name for o in d.line_items[0].options]
+    assert "1 Serial" not in names and any("THUMB" in n for n in names) and len(names) == 3
+    assert [o.price for o in d.line_items[0].options] == [1146.08, 0.0, 3245.2]  # $0 lines are kept
+    assert d.line_items[0].amount == round(66603.36 + 3245.20, 2)
+
+    two = ExtractedDocument(line_items=[LineItem(model="SVL75-3HFWVRCC", base_price=85000), LineItem(model="KX057-5R3AP", base_price=84000)])
+    tidy_items(two)
+    assert len(two.line_items) == 2  # two real machines stay two machines

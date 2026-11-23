@@ -91,7 +91,7 @@ def disagreements(best: "Attempt", check: "Attempt", tol: float) -> list[str]:
     a, b = best.engine, check.engine
     out = [i.message for i in check.validation.issues if i.code in ("several_documents", "not_a_quote")] \
         if check.validation else []
-    if mine.total is not None and theirs.total is not None and abs(mine.total - theirs.total) > tol:
+    if mine.total and theirs.total and abs(mine.total - theirs.total) > tol:  # 0 / missing = no reading, not a disagreement
         out.append(f"engines disagree on the total: {a} read {mine.total:,.2f}, {b} read {theirs.total:,.2f}")
     if mine.document_number and theirs.document_number and _key(mine.document_number) != _key(theirs.document_number):
         out.append(f"engines disagree on the quote number: {mine.document_number} vs {theirs.document_number}")
@@ -100,7 +100,7 @@ def disagreements(best: "Attempt", check: "Attempt", tol: float) -> list[str]:
         ka, kb = _key(ma.model), _key(mb.model)
         if not (ka.startswith(kb) or kb.startswith(ka)):
             out.append(f"engines disagree on the model: {ma.model} vs {mb.model}")
-        elif abs(ma.base_price - mb.base_price) > tol:
+        elif ma.base_price and mb.base_price and abs(ma.base_price - mb.base_price) > tol:
             out.append(f"engines disagree on the machine price: {ma.base_price:,.2f} vs {mb.base_price:,.2f}")
     return out
 

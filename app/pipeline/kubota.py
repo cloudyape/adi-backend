@@ -26,6 +26,16 @@ def ktc_series(model: str | None) -> str | None:
     return KTC_SERIES_BY_PREFIX.get(m.group(0)) if m else None
 
 
+WARRANTY_CODE = re.compile(r"\d\s*-?\s*YR|\bEW\b|WARR|PROTECT|ORANGE|\bPLAN\b|EXT", re.I)
+
+
+def is_machine(model: str | None) -> bool:
+    """A real machine model (SVL75-3HFWVRCC, KX057-5R3AP), not an extended-warranty / protection code that starts
+    the same way (SVL651YR = SVL65 1-year warranty) or an attachment named after its machine (KX080HYDTHUMBKIT)."""
+    return (bool(model) and bool(ktc_series(model)) and not WARRANTY_CODE.search(model) and len(model) >= 4
+            and not re.search(r"[A-Z]{6,}", normalize(model).upper().replace("-", "")[3:]))
+
+
 PRINTED_SERIES = re.compile(r"\b([A-Z]{1,3}) Series\s+([A-Z]{1,4}-?\d[A-Z0-9-]*)")
 # Codes that look like models but are attachments, options or part numbers
 NOT_A_MACHINE = re.compile(r"^(K\d{4}|DCU\d|S\d{4}|AP-)")
