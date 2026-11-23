@@ -110,7 +110,8 @@ def rows(session: Session, base_url: str, statuses: list[str] | None = None, cos
     return out
 
 
-LINE_COLUMNS = ["Document ID", "File", "Dealer Name", "Quote No.", "Quote Date", "Line", "Type", "Model / Code",
+ITEM_CODE = re.compile(r"^\s*((?:AP-|DSB-)?[A-Z]{0,4}\d{3,}[A-Z0-9-]*)\s+(.*)$", re.I)
+LINE_COLUMNS = ["Document ID", "File", "Dealer Name", "Quote No.", "Quote Date", "Line", "Type", "Item Code",
                 "Description", "Qty", "Price", "Status"]
 
 
@@ -133,13 +134,14 @@ def quote_lines(session: Session, statuses: list[str] | None = None) -> list[dic
         for li in data.get("line_items") or []:
             n += 1
             price = li.get("base_price") if li.get("base_price") is not None else li.get("unit_price")
-            out.append({**common, "Line": n, "Type": "Machine",
-                        "Model / Code": li.get("model"), "Description": li.get("description"),
+            out.append({**common, "Line": n, "Type": "Main unit",
+                        "Item Code": li.get("model"), "Description": li.get("description"),
                         "Qty": li.get("quantity"), "Price": _r(price)})
             for o in li.get("options") or []:
                 n += 1
-                out.append({**common, "Line": n, "Type": "Option", "Model / Code": None,
-                            "Description": o.get("name"), "Qty": None, "Price": _r(o.get("price"))})
+                m = ITEM_CODE.match(o.get("name") or "")
+                out.append({**common, "Line": n, "Type": "Item", "Item Code": m.group(1) if m else None,
+                            "Description": m.group(2) if m else o.get("name"), "Qty": 1, "Price": _r(o.get("price"))})
     return out
 
 

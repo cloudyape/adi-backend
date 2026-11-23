@@ -213,3 +213,33 @@ def test_zero_value_options_are_kept_and_negative_lines_subtracted():
     parsed = parse_items(lines)
     li = parsed.items[0]
     assert [o.price for o in li.options] == [0.0, 2500.0] and parsed.deductions[0][1] == 2800.0
+
+
+def test_attachment_that_names_the_machines_it_fits_is_not_a_machine():
+    from app.pipeline.engines.us_quote import parse_items
+
+    lines = ["QTY ITEM CODE DESCRIPTION UNIT PRICE UNIT CUSTOMER DISCOUNT PRICE TOTAL CUSTOMER DISCOUNT PRICE",
+             "1 R640R41 WHEEL LOADER BASIC UNIT With: 4-Post $100,740.48 $85,736.57 $85,736.57",
+             "1 K6704A Telematics Wiring Harness $0.00 $0.00 $0.00",
+             "1 K7174 74 GENERAL PURPOSE BUCKET/R530/R630 $5,287.50 $3,863.22 $3,863.22",
+             "1 AP-PFL5648 48\" Pallet Forks $1,889.05 $1,434.29 $1,434.29",
+             "1 K7164 HYDRAULIC QUICK COUPLER/ R540 & R640 $5,138.97 $3,926.30 $3,926.30"]
+    items = parse_items(lines).items
+    assert [li.model for li in items] == ["R640R41"]
+    assert [o.price for o in items[0].options] == [0.0, 3863.22, 1434.29, 3926.30]
+
+
+def test_ocr_debris_before_item_codes_is_ignored():
+    from app.pipeline.derive import tidy_items
+    from app.pipeline.kubota import starts_with_attachment_code
+    from app.schemas import ExtractedDocument, LineItem
+
+    assert starts_with_attachment_code("1 «K7174 74 GENERAL PURPOSE BUCKET/RS530/R630")
+    assert starts_with_attachment_code("1 =K7164 HYDRAULIC QUICK COUPLER/ R540 & R640")
+    assert not starts_with_attachment_code("1 = R640R41 WHEEL LOADER BASIC UNIT")
+    d = ExtractedDocument(line_items=[
+        LineItem(model="R640R41", description="1 = R640R41 WHEEL LOADER", base_price=85736.57),
+        LineItem(model="R5530", description="1 «K7174 74 GENERAL PURPOSE BUCKET/RS530/R630", base_price=3863.22),
+        LineItem(model="R540", description="1 =K7164 HYDRAULIC QUICK COUPLER/ R540 & R640", base_price=3926.30)])
+    tidy_items(d)
+    assert [li.model for li in d.line_items] == ["R640R41"] and len(d.line_items[0].options) == 2

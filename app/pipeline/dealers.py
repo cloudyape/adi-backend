@@ -16,6 +16,9 @@ PHONE10 = re.compile(r"\(?\b(\d{3})\)?[\s.\-]{0,2}(\d{3})[\s.\-]{1,2}(\d{4})\b")
 PHONE7 = re.compile(r"(?<!\d)(\d{3})[.\-](\d{4})(?!\d)")
 DOMAIN = re.compile(r"\b(?:www\.)?([a-z0-9][a-z0-9-]{2,}\.(?:com|net|org|us|biz))\b", re.I)
 STOP = {"inc", "llc", "co", "company", "the", "corp", "corporation", "ltd", "and", "of", "sales", "service"}
+# Words most dealer names share: they say nothing about which dealer it is ("Wilson Tractor" is not "J & B Tractor")
+GENERIC = {"tractor", "tractors", "equipment", "kubota", "implement", "implements", "power", "farm", "lawn", "outdoor",
+           "machinery", "truck", "supply", "rental", "rentals", "ag", "agri", "agricultural", "turf", "garden"}
 OCR_FOLD = str.maketrans({"0": "o", "1": "l", "5": "s", "8": "b"})
 
 
@@ -44,6 +47,10 @@ def domains_in(text: str) -> set[str]:
 
 def _words(s: str) -> set[str]:
     return {w for w in re.findall(r"[a-z]{3,}", (s or "").lower().translate(OCR_FOLD)) if w not in STOP}
+
+
+def _distinct(s: str) -> set[str]:
+    return _words(s) - GENERIC
 
 
 def _squash(s: str) -> str:
@@ -92,8 +99,9 @@ def match(dealers: list[KnownDealer], first_page_text: str, extracted_name: str 
                                                   or (len(cs) >= 6 and _edits(squashed, cs) <= max(1, len(cs) // 8))):
                     s = 1.0  # incl. scanner slips: POWERQUIR -> PowerQuip
                 else:
-                    cw = _words(cand)
-                    s = len(words & cw) / min(len(words), len(cw)) if words and cw else 0.0
+                    # only the distinctive words count; a name with none (J & B Tractor) must match by spelling
+                    dw, cw = _distinct(extracted_name), _distinct(cand)
+                    s = len(dw & cw) / min(len(dw), len(cw)) if dw and cw else 0.0
                 if s > score:
                     best, score = d, s
         if best and score >= 0.6:

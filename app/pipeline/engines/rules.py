@@ -231,7 +231,7 @@ class RulesEngine:
         if doc.due_date == doc.document_date and not re.search(r"due", text, re.I):
             doc.due_date = None
         m = re.search(r"(?:p\.?o\.?|purchase\s+order)\s*(?:no\.?|number|#)\s*[:\-]?\s*([A-Z0-9/\-]{2,30})", text, re.I)
-        doc.po_number = m.group(1) if m and doc.document_type != DocType.PURCHASE_ORDER else None
+        doc.po_number = m.group(1) if m and doc.document_type != DocType.PURCHASE_ORDER and re.search(r"\d", m.group(1)) else None
         doc.currency = self._currency(text)
 
         gstins = list(dict.fromkeys(GSTIN_RE.findall(text.upper())))
@@ -288,7 +288,9 @@ class RulesEngine:
             doc.discount_total = round((charges["incentives"] or 0) + (0 if charges["incentives"] >= table_cuts else table_cuts), 2)
         if parsed.notes:
             doc.notes = "; ".join(filter(None, [doc.notes, *parsed.notes]))
-        doc.currency = doc.currency or "USD"
+        # A US dealer quote is in dollars; "INR" here is OCR noise ("Rs" in an address), not rupees
+        doc.currency = "USD" if doc.currency in (None, "INR") and not re.search(r"₹|\bINR\b", "\n".join(raw_lines)) \
+            else (doc.currency or "USD")
         dealer = us_quote.dealer_name(raw_lines, filename)
         doc.vendor.name = dealer  # None when the dealer name is only in a logo: escalate / review instead of guessing
         labelled = us_quote.customer_name(raw_lines)

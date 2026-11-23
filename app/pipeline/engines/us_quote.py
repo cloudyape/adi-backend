@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from app.pipeline.kubota import machine_models, normalize as normalize_dashes
+from app.pipeline.kubota import machine_models, normalize as normalize_dashes, starts_with_attachment_code
 from app.pipeline.normalize import parse_amount
 from app.schemas import LineItem, OptionItem
 
@@ -206,6 +206,10 @@ def parse_items(lines: list[str]) -> USParse:
                 unit = pos[0]
                 amount = pos[1] if len(pos) >= 2 and abs(pos[1] - qty * unit) <= 1 else round(unit * qty, 2)
             models = machine_models(" ".join([desc] + ([] if borrowed else pending[-4:])))
+            if models and current is not None and starts_with_attachment_code(line):
+                # "1 K7174 74 GENERAL PURPOSE BUCKET/R530/R630": an attachment item code; the models it names
+                # are the machines it fits, not a new machine
+                models = []
             if models and not borrowed and models[0] not in desc.upper():
                 model_line = next((p for p in reversed(pending) if models[0] in p.upper()), "")
                 desc = f"{_clean_desc(model_line)} {desc}".strip()

@@ -77,6 +77,10 @@ STAGES = {
 }
 
 
+def _squash(name: str | None) -> str:
+    return "".join(ch for ch in (name or "").lower() if ch.isalpha())
+
+
 def _key(number: str) -> str:
     return "".join(ch for ch in number.upper() if ch.isalnum())
 
@@ -185,6 +189,14 @@ class Orchestrator:
             if check.result is None:
                 return  # the second opinion failed to run: keep the first result rather than block on an outage
         problems = disagreements(best, check, settings.amount_tolerance)
+        if not problems and check.engine == AzureOpenAIEngine.name:
+            # Both reads agree on the numbers. The rules often read the dealer from a web address or glued
+            # letterhead text ("Rjvequipment"); the LLM reads the printed name, so its spelling wins.
+            mine, theirs = best.result.document.vendor, check.result.document.vendor
+            if theirs.name and theirs.name != mine.name and (not mine.name or " " not in mine.name.strip()
+                                                             or _squash(mine.name) == _squash(theirs.name)):
+                best.result.warnings.append(f"dealer name '{mine.name}' read as '{theirs.name}' by the second read")
+                mine.name = theirs.name
         if problems:
             outcome.accepted = False
             best.validation.passed = False

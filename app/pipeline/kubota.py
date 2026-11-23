@@ -29,6 +29,16 @@ def ktc_series(model: str | None) -> str | None:
 WARRANTY_CODE = re.compile(r"\d\s*-?\s*YR|\bEW\b|WARR|PROTECT|ORANGE|\bPLAN\b|EXT", re.I)
 
 
+ATTACHMENT_CODE = re.compile(r"^(?:AP-[A-Z0-9-]+|K\d{4}[A-Z]?|DCU\d{4}|S\d{4}[A-Z]?|[A-Z]{2,4}-\d{3,}[A-Z0-9-]*)\b", re.I)
+
+
+def starts_with_attachment_code(text: str | None) -> bool:
+    """Line text that begins with an attachment / option item code, after the quantity and any OCR debris:
+    "1 K7174 74 BUCKET/R530/R630", "1 «K7174 ...", "1 =K7164 COUPLER/ R540 & R640", "AP-PFL5648 Forks"."""
+    t = re.sub(r"^\s*(?:\d{1,3}(?:\.\d+)?)?[\s\W_]*", "", text or "")
+    return bool(ATTACHMENT_CODE.match(t))
+
+
 def is_machine(model: str | None) -> bool:
     """A real machine model (SVL75-3HFWVRCC, KX057-5R3AP), not an extended-warranty / protection code that starts
     the same way (SVL651YR = SVL65 1-year warranty) or an attachment named after its machine (KX080HYDTHUMBKIT)."""

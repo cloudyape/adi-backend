@@ -334,7 +334,9 @@ class AzureOpenAIEngine:
         text = self._source_text(ctx)
         text_part = text[: s.aoai_max_text_chars] or "(no text could be read; use the images)"
         known = [d.name for d in ctx.cache.get("dealers") or []][:300]
-        dealers_hint = ("\n\nKnown dealers (if the selling dealer is one of these, return its name exactly as listed):\n"
+        dealers_hint = ("\n\nKnown dealers. Always return the selling dealer's name from the letterhead. Only when it is "
+                        "clearly one of these dealers (same company, possibly misspelled or abbreviated), use the name "
+                        "exactly as listed here. A dealer that is not on this list is still returned, as printed:\n"
                         + "\n".join(f"- {n}" for n in known)) if known else ""
         content: list[dict] = [{"type": "text", "text": f"File: {ctx.filename}{dealers_hint}\n\nOCR text:\n{text_part}"}]
         images = 0

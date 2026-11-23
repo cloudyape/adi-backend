@@ -52,3 +52,12 @@ def test_scanner_slips_in_dealer_names_still_match():
     assert match(known, "", "POWERQUIR")[0].name == "PowerQuip"
     assert match(known, "", "Riverbend Tractor & Equipmnet")[0].name == "Riverbend Tractor & Equipment"
     assert match(known, "", "Rivertown Farm Supply") is None
+
+
+def test_generic_words_alone_never_match_a_dealer():
+    known = [KnownDealer("J & B Tractor Company Inc."), KnownDealer("Hagan's Outdoor Equipment"), KnownDealer("Capital Tractor")]
+    assert match(known, "", "WILSON TRACTOR, INC.") is None
+    assert match(known, "", "Plateau Truck & Tractor, LLC") is None
+    assert match(known, "", "Power Machinery & Implement") is None
+    assert match(known, "", "CAPITAL TRACTOR")[0].name == "Capital Tractor"
+    assert match(known, "", "J&B Tractor Co")[0].name == "J & B Tractor Company Inc."

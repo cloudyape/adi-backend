@@ -61,7 +61,7 @@ def tidy_items(doc: ExtractedDocument) -> list[str]:
     """Every quote line ends up in one place: machines are line items; attachments, options, warranties and
     $0 lines are options of the machine above them. Fixes engines that list an attachment as a second machine
     ("K7910A KX040 HYD THUMB KIT") or keep stray serial-number lines as options."""
-    from app.pipeline.kubota import is_machine
+    from app.pipeline.kubota import is_machine, starts_with_attachment_code
 
     notes: list[str] = []
     if not doc.line_items:
@@ -71,6 +71,8 @@ def tidy_items(doc: ExtractedDocument) -> list[str]:
         li.options = [o for o in li.options if o.name and not JUNK_OPTION.match(o.name)
                       and not (o.price in (None, 0) and SERIAL_ONLY.match(o.name))]
         machine = is_machine(li.model)
+        if machine and kept and starts_with_attachment_code(li.description):
+            machine = False  # "K7174 74 BUCKET/R530/R630": the attachment's code comes first; R530 is what it fits
         key = re.sub(r"[^A-Z0-9]", "", (li.model or "").upper())
         if machine and any(is_machine(k.model) and len(re.sub(r"[^A-Z0-9]", "", k.model.upper())) > len(key)
                            and re.sub(r"[^A-Z0-9]", "", k.model.upper()).startswith(key) for k in kept):
@@ -88,6 +90,13 @@ def tidy_items(doc: ExtractedDocument) -> list[str]:
             continue
         kept.append(li)
     doc.line_items = kept
+    for li in doc.line_items:  # "1 = R640R41 WHEEL LOADER" -> "R640R41 WHEEL LOADER"
+        if li.description and re.match(r"^\s*\d{1,3}\s*[^\w\s]+\s*", li.description):
+            li.description = re.sub(r"^\s*\d{1,3}\s*[^\w\s]+\s*", "", li.description)
+    for li in doc.line_items:  # "1 =K6704A Telematics" -> "K6704A Telematics" (qty and OCR debris before the code)
+        for o in li.options:
+            if o.name and starts_with_attachment_code(o.name):
+                o.name = re.sub(r"^\s*(?:\d{1,3}(?:\.\d+)?)?[\s\W_]*", "", o.name)
     for li in doc.line_items:  # same option twice (read from two pages)
         seen, unique = set(), []
         for o in li.options:
