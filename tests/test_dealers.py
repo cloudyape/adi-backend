@@ -61,3 +61,12 @@ def test_generic_words_alone_never_match_a_dealer():
     assert match(known, "", "Power Machinery & Implement") is None
     assert match(known, "", "CAPITAL TRACTOR")[0].name == "Capital Tractor"
     assert match(known, "", "J&B Tractor Co")[0].name == "J & B Tractor Company Inc."
+
+
+def test_options_heading_is_detected_only_when_printed():
+    from app.pipeline.address import has_options_section
+
+    assert has_options_section("Kubota SVL75-3 74.3 hp $74,500.00\nOPTIONS\nKubota H Hydraulic Coupler")
+    assert has_options_section("Machine\nOptional Equipment:\n74 in bucket")
+    assert not has_options_section("1 R640R41 WHEEL LOADER $85,736.57\n1 K7174 74 GENERAL PURPOSE BUCKET $3,863.22")
+    assert not has_options_section("High flow option available in cab model only")

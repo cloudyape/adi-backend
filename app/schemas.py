@@ -94,6 +94,7 @@ class ExtractedDocument(BaseModel):
     other_charges: float | None = Field(None, description="Doc, title, UCC, processing, setup and similar fees")
     trade_in: float | None = Field(None, description="Trade-in allowance credited against the sale (positive number)")
     deductions: list[dict] = Field(default_factory=list, description="Every reduction printed: {label, amount (positive), kind}")
+    has_options_section: bool = Field(False, description="The quote has its own Options heading / section")
     round_off: float | None = None
     total: float | None = Field(None, description="Grand total payable")
     payment_terms: str | None = None

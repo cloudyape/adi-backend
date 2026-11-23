@@ -91,8 +91,9 @@ def tidy_items(doc: ExtractedDocument) -> list[str]:
         kept.append(li)
     doc.line_items = kept
     for li in doc.line_items:  # "1 = R640R41 WHEEL LOADER" -> "R640R41 WHEEL LOADER"
-        if li.description and re.match(r"^\s*\d{1,3}\s*[^\w\s]+\s*", li.description):
-            li.description = re.sub(r"^\s*\d{1,3}\s*[^\w\s]+\s*", "", li.description)
+        # only scanner debris (= « » | ~ *), never a decimal point: "74.3 hp" must stay "74.3 hp"
+        if li.description and re.match(r"^\s*\d{1,3}\s*[=«»|~*_]+\s*", li.description):
+            li.description = re.sub(r"^\s*\d{1,3}\s*[=«»|~*_]+\s*", "", li.description)
     for li in doc.line_items:  # "1 =K6704A Telematics" -> "K6704A Telematics" (qty and OCR debris before the code)
         for o in li.options:
             if o.name and starts_with_attachment_code(o.name):

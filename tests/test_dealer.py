@@ -148,3 +148,12 @@ def test_attachment_listed_as_a_machine_becomes_its_option_and_junk_lines_go():
     two = ExtractedDocument(line_items=[LineItem(model="SVL75-3HFWVRCC", base_price=85000), LineItem(model="KX057-5R3AP", base_price=84000)])
     tidy_items(two)
     assert len(two.line_items) == 2  # two real machines stay two machines
+
+
+def test_decimal_numbers_at_the_start_of_a_description_are_kept():
+    from app.pipeline.derive import tidy_items
+
+    d = ExtractedDocument(line_items=[LineItem(model="SVL75-3", description="74.3 hp Kubota Tier 4", base_price=74500),
+                                      LineItem(model="KX040-5R3TP", description="1 = KX040 EXCAVATOR", base_price=66000)])
+    tidy_items(d)
+    assert d.line_items[0].description == "74.3 hp Kubota Tier 4" and d.line_items[1].description == "KX040 EXCAVATOR"

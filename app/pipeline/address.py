@@ -11,6 +11,15 @@ CITY_ST_ZIP = re.compile(r"\b(" + "|".join(STATES) + r"|" + "|".join(k for k, v 
 CUSTOMER = re.compile(r"(customer|bill(?:ing)?\s*(?:to|address)|sold\s*to|ship(?:ping)?\s*(?:to|address)|purchaser|buyer|name\s*:)", re.I)
 
 
+OPTIONS_HEADING = re.compile(r"^\W*(?:(?:optional|factory|selected|additional)\s+)?(?:options?|equipment\s+options|optional\s+equipment|"
+                             r"options?\s*(?:&|and)\s*attachments|attachments?\s*(?:&|and)\s*options?)\W*$", re.I | re.M)
+
+
+def has_options_section(text: str) -> bool:
+    """The quote prints its own Options heading (a line that is just "OPTIONS", "Optional Equipment", ...)."""
+    return bool(OPTIONS_HEADING.search(text or ""))
+
+
 def _code(token: str) -> str | None:
     token = token.upper()
     return token if token in STATES else NAMES.get(token)
