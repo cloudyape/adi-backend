@@ -44,6 +44,10 @@ class ValidationReport:
         return {"score": self.score, "passed": self.passed, "checks_run": self.checks_run, "issues": [asdict(i) for i in self.issues]}
 
 
+TOTALS_LABEL = re.compile(r"^(sales\s+)?(price\s+)?(sub\s*-?\s*total|total|grand\s+total|sales\s+(price\s+)?total|sales\s+tax|"
+                          r"tax|balance(\s+due)?|amount\s+due|selling\s+price\s+net|trade\s+(payoff|allowance))\b.*$", re.I)
+
+
 def _close(a: float, b: float, tol: float) -> bool:
     return abs(a - b) <= max(tol, abs(b) * 0.002)
 
@@ -76,7 +80,8 @@ def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
     check(doc.document_type in FINANCIAL_TYPES, "document_type", "not_financial", f"type is '{doc.document_type}'", "critical")
     check(bool(doc.vendor.name), "vendor.name", "missing", "vendor name missing", "critical")
     check(doc.total is not None, "total", "missing", "grand total missing", "critical")
-    number_sev = "warning" if doc.document_type == DocType.QUOTATION else "error"
+    # US dealer paperwork often has no number at all (Nash-style invoices, sales orders): a reviewer can't invent one
+    number_sev = "warning" if doc.document_type == DocType.QUOTATION or (doc.currency or "").upper() == "USD" else "error"
     check(bool(doc.document_number), "document_number", "missing", "document number missing", number_sev)
     check(bool(doc.document_date), "document_date", "missing", "document date missing", "error")
     check(bool(doc.line_items), "line_items", "missing", "no line items", "error")
@@ -119,6 +124,12 @@ def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
         v = getattr(doc, name)
         if v is not None:
             check(v >= 0 or doc.document_type == DocType.CREDIT_NOTE, name, "negative", f"{name} is negative", "error")
+
+    # A totals row is not an item ("Sales Price Total", "Subtotal", "Sales Tax") - a sign the table was misread
+    for i, li in enumerate(doc.line_items):
+        label = (li.description or "").strip()
+        check(not (not li.model and TOTALS_LABEL.match(label)), f"line_items[{i}].description", "total_as_item",
+              f"line '{label}' is a totals row, not an item", "error")
 
     # ---- line arithmetic ----
     bad_lines = 0

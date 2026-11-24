@@ -101,3 +101,43 @@ def test_grounding_helpers_tolerate_ocr_formatting():
 def test_non_quote_pages_map_to_other():
     d = to_document(dict(REPLY, document_kind="warranty", machines=[], total=None))
     assert d.document_type == DocType.OTHER and not d.line_items
+
+
+def test_stock_serial_offers_and_sale_contract_are_mapped():
+    doc = to_document({
+        "document_kind": "sale_contract", "dealer": {"name": "Sample Tractor Co"}, "customer": {"name": "Field Services LLC"},
+        "machines": [{"model": "SVL97-2", "stock_number": "T100", "serial_number": "KBCZ000X1", "base_price": 90000,
+                      "options": [{"code": None, "description": "Open station", "price": 0}]}],
+        "offers": [{"kind": "finance_rate", "description": "4.99% APR 84 months", "percent": 4.99, "term_months": 84,
+                    "amount": None, "monthly_payment": None},
+                   {"kind": "rebate", "description": "", "percent": None, "amount": None, "term_months": None, "monthly_payment": None}],
+        "deductions": [], "subtotal": 90000, "total": None,
+    })
+    assert doc.document_type == DocType.INVOICE
+    li = doc.line_items[0]
+    assert (li.stock_number, li.serial_number) == ("T100", "KBCZ000X1") and li.options[0].price == 0
+    assert doc.offers == [{"kind": "finance_rate", "description": "4.99% APR 84 months", "percent": 4.99, "term_months": 84}]
+
+
+def test_missing_grand_total_is_calculated_and_totals_rows_are_flagged():
+    from app.pipeline.derive import derive
+    from app.schemas import ExtractedDocument, LineItem, Party
+
+    doc = ExtractedDocument(document_type=DocType.QUOTATION, currency="USD", vendor=Party(name="Sample Tractor Co"),
+                            document_date="2026-01-05", line_items=[LineItem(model="KX030-4R1", quantity=1, unit_price=46500, amount=46500)],
+                            subtotal=46750, tax_total=3720, other_charges=77.64)
+    assert "no grand total printed" in " ".join(derive(doc)) and doc.total == 50547.64
+    assert not [i for i in validate(doc).issues if i.field == "total"]
+
+    bad = ExtractedDocument(document_type=DocType.QUOTATION, currency="USD", vendor=Party(name="Sample Tractor Co"), total=53200,
+                            line_items=[LineItem(description="Sales Price Total", quantity=1, unit_price=53200, amount=53200)])
+    assert any(i.code == "total_as_item" for i in validate(bad).issues)
+
+
+def test_offers_are_written_plainly_for_the_export():
+    from app.export import offers_text
+
+    assert offers_text([{"kind": "finance_rate", "percent": 4.99, "term_months": 84},
+                        {"kind": "payment_plan", "term_months": 60, "monthly_payment": 2109.26, "amount": 119105.2},
+                        {"kind": "rebate", "percent": 10}]) == "4.99% APR 84 months; 60 months $2,109.26/month financed $119,105.20; Rebate 10%"
+    assert offers_text([]) is None

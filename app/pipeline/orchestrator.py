@@ -95,14 +95,19 @@ def disagreements(best: "Attempt", check: "Attempt", tol: float) -> list[str]:
     a, b = best.engine, check.engine
     out = [i.message for i in check.validation.issues if i.code in ("several_documents", "not_a_quote")] \
         if check.validation else []
-    if mine.total and theirs.total and abs(mine.total - theirs.total) > tol:  # 0 / missing = no reading, not a disagreement
+    computed = any("no grand total printed" in w for r in (best.result, check.result) for w in r.warnings)
+    # 0 / missing = no reading, not a disagreement; a calculated total is not a second reading of a printed one
+    if mine.total and theirs.total and not computed and abs(mine.total - theirs.total) > tol:
         out.append(f"engines disagree on the total: {a} read {mine.total:,.2f}, {b} read {theirs.total:,.2f}")
     if mine.document_number and theirs.document_number and _key(mine.document_number) != _key(theirs.document_number):
         out.append(f"engines disagree on the quote number: {mine.document_number} vs {theirs.document_number}")
     ma, mb = _main_model(mine), _main_model(theirs)
     if ma and mb:
         ka, kb = _key(ma.model), _key(mb.model)
-        if not (ka.startswith(kb) or kb.startswith(ka)):
+        stocks = {_key(li.stock_number) for d in (mine, theirs) for li in d.line_items if li.stock_number}
+        if ka in stocks or kb in stocks:
+            pass  # one engine took the dealer stock number ("KX1725") for the model
+        elif not (ka.startswith(kb) or kb.startswith(ka)):
             out.append(f"engines disagree on the model: {ma.model} vs {mb.model}")
         elif ma.base_price and mb.base_price and abs(ma.base_price - mb.base_price) > tol:
             out.append(f"engines disagree on the machine price: {ma.base_price:,.2f} vs {mb.base_price:,.2f}")
@@ -152,6 +157,12 @@ class Orchestrator:
                 outcome.accepted = True
                 outcome.best = attempt
                 break
+        if not outcome.accepted and outcome.best is not None:
+            # Nothing passed: show the reviewer the LLM's reading unless another engine scored clearly higher.
+            # Rules and OCR fail in ugly ways (totals rows as items, a label as the buyer); the LLM read the page.
+            llm = [a for a in outcome.attempts if a.engine == "azure_openai" and a.validation and a.result]
+            if llm and llm[-1].score >= outcome.best.score - 0.1:
+                outcome.best = llm[-1]
         if outcome.accepted:
             self._cross_check(ctx, doc_type, outcome)
         return outcome

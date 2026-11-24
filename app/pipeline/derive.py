@@ -33,6 +33,24 @@ def _fill(amount: float | None, percent: float | None, basis: float | None) -> t
     return amount, percent, None
 
 
+def fill_total(doc: ExtractedDocument) -> str | None:
+    """Many dealer quotes never print a grand total before the trade-in or financing (a Net Selling Price column,
+    or a sales order that goes subtotal, tax, fees, cash down, amount financed). The team's Total Price is then
+    the printed subtotal + sales tax + fees."""
+    if doc.total is not None or doc.subtotal is None or not doc.line_items:
+        return None
+    fees = doc.other_charges or 0
+    lines = [li.amount for li in doc.line_items]
+    if fees and all(a is not None for a in lines):
+        inside = round(doc.subtotal - sum(lines), 2)  # "1. Admin fee 250, 2. Subtotal 46,750": that fee is already in
+        if 0 < inside <= fees + 0.01:
+            fees = round(fees - inside, 2)
+    doc.total = round(doc.subtotal + (doc.tax_total or 0) + fees + (doc.shipping or 0), 2)
+    parts = [f"subtotal {doc.subtotal:,.2f}"] + [f"{n} {v:,.2f}" for n, v in
+                                                 (("tax", doc.tax_total), ("fees after the subtotal", fees), ("freight", doc.shipping)) if v]
+    return f"no grand total printed: total = {' + '.join(parts)} = {doc.total:,.2f}"
+
+
 def pre_trade_total(doc: ExtractedDocument) -> str | None:
     """The team's Total Price is the deal price before trade-in, down payment or payoff. When the printed total is
     clearly the amount due after them (subtotal + tax + fees - trade = total), put the deduction back."""
@@ -116,6 +134,8 @@ def derive(doc: ExtractedDocument) -> list[str]:
     """Mutates `doc`; returns notes describing what was calculated."""
     enrich_models(doc)
     notes = tidy_items(doc)
+    if (note := fill_total(doc)):
+        notes.append(note)
     if (note := pre_trade_total(doc)):
         notes.append(note)
     for i, li in enumerate(doc.line_items):

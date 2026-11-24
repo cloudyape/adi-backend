@@ -58,6 +58,8 @@ class LineItem(BaseModel):
     description: str | None = None
     series: str | None = Field(None, description="Product line / family, e.g. '5E Series'")
     model: str | None = Field(None, description="Specific model or variant, e.g. '5050E 4WD'")
+    stock_number: str | None = Field(None, description="Dealer stock / unit number")
+    serial_number: str | None = Field(None, description="Machine serial number / PIN / VIN")
     options: list[OptionItem] = Field(default_factory=list, description="Add-ons chosen on top of the base model")
     base_price: float | None = Field(None, description="Price of the model alone, before options, discounts and tax")
     msrp: float | None = Field(None, description="Manufacturer's suggested retail / list price, if printed")
@@ -94,6 +96,8 @@ class ExtractedDocument(BaseModel):
     other_charges: float | None = Field(None, description="Doc, title, UCC, processing, setup and similar fees")
     trade_in: float | None = Field(None, description="Trade-in allowance credited against the sale (positive number)")
     deductions: list[dict] = Field(default_factory=list, description="Every reduction printed: {label, amount (positive), kind}")
+    offers: list[dict] = Field(default_factory=list, description="Financing and incentive offers printed on the quote: "
+                               "{kind, description, percent, amount, term_months, monthly_payment}")
     has_options_section: bool = Field(False, description="The quote has its own Options heading / section")
     round_off: float | None = None
     total: float | None = Field(None, description="Grand total payable")

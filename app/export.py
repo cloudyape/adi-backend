@@ -22,7 +22,8 @@ from app.schemas import DocStatus
 
 COLUMNS = ["Quote Date", "Series", "Model", "Options", "Base Price", "Discount", "Subtotal", "Sales Tax / Fee",
            "Total Price", "Margin by $", "Margin by %", "CEBDM", "Dealer Name", "Customer Name", "Customer State",
-           "Sales Region", "Attachment URL", "Comments/Notes", "Machine Price", "Options Total", "Status", "Document ID"]
+           "Sales Region", "Attachment URL", "Comments/Notes", "Machine Price", "Options Total", "Stock Number", "Serial Number", "Financing / Offers",
+           "Status", "Document ID"]
 
 
 def _equipment_price(li: dict) -> float | None:
@@ -30,6 +31,33 @@ def _equipment_price(li: dict) -> float | None:
     if li.get("base_price") is not None:
         return li["base_price"] + sum(o.get("price") or 0 for o in li.get("options") or [])
     return li.get("unit_price")
+
+
+def offers_text(offers: list[dict] | None) -> str | None:
+    """'4.99% APR 84 months; 60 payments of $2,109.26; Rebate $2,500' - the quote's financing and incentive offers."""
+    def num(v):
+        try:
+            return None if v in (None, "") else float(v)
+        except (TypeError, ValueError):
+            return None
+
+    parts = []
+    for raw in offers or []:
+        o = {**raw, **{k: num(raw.get(k)) for k in ("percent", "amount", "term_months", "monthly_payment")}}
+        bits = []
+        if o.get("percent") is not None:
+            bits.append(f"{o['percent']:g}%{' APR' if o.get('kind') in ('finance_rate', 'payment_plan') else ''}")
+        if o.get("term_months"):
+            bits.append(f"{o['term_months']:g} months")
+        if o.get("monthly_payment"):
+            bits.append(f"${o['monthly_payment']:,.2f}/month")
+        if o.get("amount"):
+            bits.append(f"{'financed ' if o.get('kind') == 'payment_plan' else ''}${o['amount']:,.2f}")
+        label = "Rebate" if o.get("kind") == "rebate" else "Cash discount" if o.get("kind") == "cash_discount" else ""
+        text = " ".join(x for x in [label, *bits] if x) or (o.get("description") or "")
+        if text:
+            parts.append(text)
+    return "; ".join(parts) or None
 
 
 def _r(v):
@@ -105,6 +133,8 @@ def rows(session: Session, base_url: str, statuses: list[str] | None = None, cos
                 "Comments/Notes": " ".join(notes)[:1000] or None,
                 "Machine Price": _r(li.get("base_price")),
                 "Options Total": _r(sum(o.get("price") or 0 for o in li.get("options") or [])) if li.get("options") else None,
+                "Stock Number": li.get("stock_number"), "Serial Number": li.get("serial_number"),
+                "Financing / Offers": offers_text(data.get("offers")),
                 "Status": doc.status, "Document ID": doc.id,
             })
     return out
@@ -112,7 +142,7 @@ def rows(session: Session, base_url: str, statuses: list[str] | None = None, cos
 
 ITEM_CODE = re.compile(r"^\s*((?:AP-|DSB-)?[A-Z]{0,4}\d{3,}[A-Z0-9-]*)\s+(.*)$", re.I)
 LINE_COLUMNS = ["Document ID", "File", "Dealer Name", "Quote No.", "Quote Date", "Line", "Item Code",
-                "Description", "Qty", "Price", "Status"]
+                "Description", "Stock No.", "Serial No.", "Qty", "Price", "Status"]
 
 
 def quote_lines(session: Session, statuses: list[str] | None = None) -> list[dict]:
@@ -136,6 +166,7 @@ def quote_lines(session: Session, statuses: list[str] | None = None) -> list[dic
             price = li.get("base_price") if li.get("base_price") is not None else li.get("unit_price")
             out.append({**common, "Line": n,
                         "Item Code": li.get("model"), "Description": li.get("description"),
+                        "Stock No.": li.get("stock_number"), "Serial No.": li.get("serial_number"),
                         "Qty": li.get("quantity"), "Price": _r(price)})
             for o in li.get("options") or []:
                 n += 1
