@@ -181,6 +181,13 @@ def stats(session: Session = Depends(get_session)) -> dict:
     }
 
 
+@app.get("/api/analytics")
+def get_analytics(months: int = Query(12, ge=1, le=60), session: Session = Depends(get_session)) -> dict:
+    from app.analytics import analytics
+
+    return analytics(session, months)
+
+
 @app.get("/api/documents")
 def list_documents(
     status: str | None = None, complexity: str | None = None, doc_type: str | None = None, q: str | None = None,

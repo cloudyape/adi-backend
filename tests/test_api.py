@@ -81,6 +81,16 @@ def test_stats(client, sample_dir):
     assert any(e["engine"] == "rules" for e in s["engines"])
 
 
+def test_analytics(client, sample_dir):
+    upload(client, sample_dir / "quotation_digital.pdf", "application/pdf")
+    a = client.get("/api/analytics?months=6").json()
+    assert a["kpis"]["quotes"] >= 1 and a["kpis"]["quoted_value"] > 0
+    assert len(a["monthly"]) == 6 and sum(m["quotes"] for m in a["monthly"]) >= 1
+    assert len(a["throughput"]) == 30 and sum(d["documents"] for d in a["throughput"]) >= 1
+    assert {p["key"] for p in a["pipeline"]} == {"auto", "approved", "review", "failed", "duplicate"}
+    assert a["dealers"] and a["series"] and len(a["margin_bins"]) == 7
+
+
 class FakeGraph:
     mailbox = "accounts@example.com"
 
