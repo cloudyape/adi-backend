@@ -54,7 +54,10 @@ def offers_text(offers: list[dict] | None) -> str | None:
         if o.get("amount"):
             bits.append(f"{'financed ' if o.get('kind') == 'payment_plan' else ''}${o['amount']:,.2f}")
         label = "Rebate" if o.get("kind") == "rebate" else "Cash discount" if o.get("kind") == "cash_discount" else ""
-        text = " ".join(x for x in [label, *bits] if x) or (o.get("description") or "")
+        has_figure = any(o.get(k) for k in ("percent", "amount", "monthly_payment"))
+        # without a rate or a money figure the structured fields say little ("1 months"): show it as printed
+        text = (" ".join(x for x in [label, *bits] if x) if has_figure else "") or (o.get("description") or "").strip() \
+            or " ".join(x for x in [label, *bits] if x)
         if text:
             parts.append(text)
     return "; ".join(parts) or None
@@ -84,6 +87,16 @@ def rows(session: Session, base_url: str, statuses: list[str] | None = None, cos
             (o.get("model") or "").upper().replace("-", "").startswith((m.get("model") or "").upper().replace("-", "")[:5])
             for o in machines)]
         items = machines or lines[:1] or [{}]
+        flat = data.get("line_items") or []
+        if not machines and len(flat) >= 2 and not any(li.get("model") or li.get("options") for li in flat):
+            # no model code anywhere (a handwritten or non-equipment quote): list every line under Options so
+            # the sheet still shows what was quoted
+            priced = [li for li in flat if li.get("description")]
+            if priced:
+                items = [{"options": [{"name": li["description"], "price": next(
+                    (li.get(k) for k in ("amount", "base_price", "unit_price") if li.get(k) is not None), None)}
+                    for li in priced]}]
+                lines = []
         extras = [li for li in lines if not any(li is m for m in items)]
         if extras and len(items) == 1 and items[0]:
             # attachment lines priced on their own: part of the one machine's equipment price and options

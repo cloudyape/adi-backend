@@ -36,6 +36,11 @@ SUPPORTED_MIMES = {"application/pdf", "image/png", "image/jpeg", "image/jpg", "i
                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
 
 
+# Not every Python build knows these extensions; unknown types are treated as unreadable binaries.
+for _mime, _ext in (("image/webp", ".webp"), ("image/tiff", ".tif"), ("image/jpeg", ".jfif"), ("image/bmp", ".bmp")):
+    mimetypes.add_type(_mime, _ext)
+
+
 def guess_mime(filename: str, declared: str | None = None) -> str:
     if filename.lower().endswith(".xlsm"):
         return "application/vnd.ms-excel.sheet.macroenabled.12"

@@ -179,3 +179,16 @@ def test_ktc_export_has_the_team_columns(client):
     assert ws.max_row >= 2 and ws.cell(2, 17).hyperlink is not None
     lines = openpyxl.load_workbook(io.BytesIO(r.content))["Quote lines"]
     assert lines.max_row - 1 >= 3  # the sample quote's machine line and its two other lines, one row each
+
+
+def test_ktc_export_lists_lines_without_a_model_under_options(client):
+    from app import export
+    from tests.samples import dealer_quote_pdf
+
+    doc_id = client.post("/api/documents/upload", files={"files": ("plain.pdf", dealer_quote_pdf() + b"\n%plain", "application/pdf")}).json()["documents"][0]["id"]
+    data = client.get(f"/api/documents/{doc_id}").json()["record"]["data"]
+    data["line_items"] = [{"description": "Tel", "amount": 49}, {"description": "Gobhi", "amount": 12}, {"description": "Aalu", "amount": 15}]
+    client.post(f"/api/documents/{doc_id}/review", json={"action": "correct", "data": data})
+    with session_scope() as s:
+        row = next(r for r in export.rows(s, "http://x") if r["Document ID"] == doc_id)
+    assert row["Options"] == "Tel, Gobhi, Aalu" and row["Options Total"] == 76 and row["Model"] is None

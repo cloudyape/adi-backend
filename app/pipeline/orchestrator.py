@@ -23,6 +23,7 @@ from app.pipeline.engines.llm import AzureOpenAIEngine
 from app.pipeline.engines.rules import LocalOcrRulesEngine, RulesEngine
 from app.pipeline import dealers as dealer_registry
 from app.pipeline.address import customer_state, has_options_section
+from app.pipeline.parties import fix_bill_to
 from app.pipeline.engines.us_quote import is_us
 from app.pipeline.derive import derive
 from app.pipeline.preprocess import DocumentContext
@@ -223,6 +224,8 @@ class Orchestrator:
             result = engine.extract(ctx, doc_type)
             if doc_type and result.document.document_type == DocType.OTHER:
                 result.document.document_type = doc_type
+            if note := fix_bill_to(result.document, ctx.cache.get("azure_text") or ctx.text):
+                result.warnings.append(note)
             if ctx.cache.get("dealers"):  # known-dealer list: fix logo / OCR-mangled dealer names
                 first = ctx.cache.get("azure_text") or (ctx.pages[0].text if ctx.pages else "")
                 if note := dealer_registry.apply(result.document, ctx.cache["dealers"], first):

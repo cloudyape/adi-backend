@@ -89,6 +89,10 @@ interleaved. Page images may be attached for scans and handwriting; when text an
 
 Return JSON matching the schema. Rules:
 - dealer = the selling dealership from the letterhead (not Kubota, not the customer, not a finance company).
+- The party under "Bill To", "Billed To", "Sold To", "Invoice To", "Customer" or "Purchaser" is ALWAYS the customer,
+  even when it is a dealership. dealer = the company that issued the document (letterhead/logo, "Remit To",
+  "Make checks payable to"). E.g. a freight carrier's invoice billed to J & B Tractor: dealer = the carrier,
+  customer = J & B Tractor, document_kind "other". The known-dealer list never moves a Bill To party into dealer.
 - document_number = the document's own number exactly as printed (Quote #, Quote Number, Order #, Deal #,
   Invoice #, Reference Number), including prefixes such as Q-0525-DELAND-041998. Not a customer, stock or serial number.
 - document_date = the quote/order date as YYYY-MM-DD (US dates are month/day/year): the date next to the quote
@@ -103,6 +107,9 @@ Return JSON matching the schema. Rules:
   zero-priced lines ($0.00, "N/C", "included") with price 0: they are part of the quote. Do not repeat the machine
   itself as an option, and never put a discount, rebate, trade-in, tax or fee in options.
 - quantity = number of identical units on the line (default 1); base_price and option prices are per unit.
+- Never return an empty machines list when the document lists priced items. When the items have no model codes
+  (a handwritten list, parts, services, anything that is not a machine), return EACH priced line as its own
+  machine: model null, description = the item as written, base_price = its price, no options.
 - Capture EVERY line of the item table, top to bottom: the machine, then every attachment, implement, kit, bucket,
   fork, coupler, thumb, telematics, warranty, protection plan and $0 / "Included" line as options of the machine
   above them. A line whose code starts like the machine's model (e.g. "K7910A KX040 HYD THUMB KIT") is an
@@ -123,6 +130,8 @@ Return JSON matching the schema. Rules:
   -> finance_rate with percent and term_months), payment plans and estimates ("60 payments of 2,109.26", a
   36/48/60-month payment table -> payment_plan, one per term, with term_months, monthly_payment and the rate if
   printed). description = the offer as printed. A rebate that is also subtracted on the quote stays in deductions too.
+  Any line labelled Offer, Special, Promotion, Financing or EMI is an offer too, even when it reads oddly or is
+  handwritten: keep it with description as printed and the kind that fits best ("other" when unsure).
 - Reductions come in many notations: (1,000.00), -1,000.00, $-1,000, 1000.00- (trailing minus), <1000>, or a line
   with quantity -1 and a negative amount in a Disc/Rebate column. All of them are deductions.
 - When the price columns are list/MSRP then customer/"our"/discounted price, the discount is ALREADY inside the
@@ -275,9 +284,19 @@ def number_in_text(number: str | None, text: str) -> bool:
 
 
 # ---------- mapping ----------
+PARTY_LABEL = re.compile(r"^\s*(?:dealer(?:ship)?|vendor|seller|customer|buyer|purchaser|bill(?:ed)?\s+to|sold\s+to|"
+                         r"ship\s+to)(?:\s+name)?\s*(?::|-|\n)\s*", re.I)
+
+
 def _clean(s: str | None) -> str | None:
     s = (s or "").strip()
     return s or None
+
+
+def _name(s: str | None) -> str | None:
+    """A party name without the label printed above it ("Dealer\nHalwai LLC" -> "Halwai LLC"), on one line."""
+    s = PARTY_LABEL.sub("", (s or "").strip(), count=1)
+    return _clean(re.sub(r"\s*\n\s*", " ", s))
 
 
 def _offers(raw: list | None) -> list[dict]:
@@ -320,8 +339,8 @@ def to_document(data: dict) -> ExtractedDocument:
         document_date=parse_date(data.get("document_date"), dayfirst=False),
         valid_until=parse_date(data.get("valid_until"), dayfirst=False),
         currency=_clean(data.get("currency")) or "USD",
-        vendor=Party(name=_clean(d.get("name")), address=_clean(d.get("address")), phone=_clean(d.get("phone")), email=_clean(d.get("email"))),
-        buyer=Party(name=_clean(c.get("name")), address=_clean(c.get("address")), phone=_clean(c.get("phone")),
+        vendor=Party(name=_name(d.get("name")), address=_clean(d.get("address")), phone=_clean(d.get("phone")), email=_clean(d.get("email"))),
+        buyer=Party(name=_name(c.get("name")), address=_clean(c.get("address")), phone=_clean(c.get("phone")),
                     email=_clean(c.get("email")), state=state),
         line_items=lines, deductions=deductions,
         subtotal=data.get("subtotal"), discount_total=discount, tax_total=data.get("tax_total"),
@@ -377,7 +396,7 @@ class AzureOpenAIEngine:
         text = self._source_text(ctx)
         text_part = text[: s.aoai_max_text_chars] or "(no text could be read; use the images)"
         known = [d.name for d in ctx.cache.get("dealers") or []][:300]
-        dealers_hint = ("\n\nKnown dealers. Always return the selling dealer's name from the letterhead. Only when it is "
+        dealers_hint = ("\n\nKnown dealers. Always return the issuing dealer's name from the letterhead (a dealer printed under Bill To is the customer). Only when it is "
                         "clearly one of these dealers (same company, possibly misspelled or abbreviated), use the name "
                         "exactly as listed here. A dealer that is not on this list is still returned, as printed:\n"
                         + "\n".join(f"- {n}" for n in known)) if known else ""

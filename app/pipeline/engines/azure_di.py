@@ -203,7 +203,7 @@ class AzureReadRulesEngine(_AzureBase):
         return super().available() and get_settings().azure_di_read_enabled
 
     def extract(self, ctx: DocumentContext, doc_type_hint: DocType | None = None) -> EngineResult:
-        result = _client_or_unavailable(ctx, self.transport).analyze("prebuilt-read", ctx.raw_bytes)
+        result = _client_or_unavailable(ctx, self.transport).analyze("prebuilt-read", ctx.azure_bytes)
         ctx.cache["azure_text"] = result.row_text()
         er = _rules_over_text(ctx, result.row_text(), result.word_confidence(), doc_type_hint)
         er.cost_usd = round(result.pages * get_settings().azure_di_read_cost_per_page, 6)
@@ -282,7 +282,7 @@ class AzureInvoiceEngine(_AzureBase):
         return get_settings().azure_di_invoice_cost_per_page
 
     def extract(self, ctx: DocumentContext, doc_type_hint: DocType | None = None) -> EngineResult:
-        result = _client_or_unavailable(ctx, self.transport).analyze("prebuilt-invoice", ctx.raw_bytes, self.features)
+        result = _client_or_unavailable(ctx, self.transport).analyze("prebuilt-invoice", ctx.azure_bytes, self.features)
         doc, confidence = map_invoice(result, doc_type_hint)
         # Azure has no CGST/SGST/IGST split, quotation validity, or GSTIN checks: fill from rules over its OCR text.
         rules = _rules_over_text(ctx, result.row_text(), result.word_confidence(), doc_type_hint).document

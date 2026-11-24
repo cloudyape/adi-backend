@@ -136,6 +136,8 @@ def apply(doc, dealers: list[KnownDealer], first_page_text: str) -> str | None:
     dealer, how = hit
     if doc.vendor.name == dealer.name:
         return None
+    if doc.buyer.name and _is_customer(dealer.name, doc.buyer.name, ""):
+        return None  # the recognised dealer is the customer here (e.g. billed by a freight carrier)
     if how != "name" and _looks_like_company(doc.vendor.name) and not _words(doc.vendor.name) & _words(dealer.name) \
             and _squash(dealer.name)[:6] not in _squash(doc.vendor.name) \
             and not _is_customer(doc.vendor.name, doc.buyer.name, first_page_text):

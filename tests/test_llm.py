@@ -141,3 +141,30 @@ def test_offers_are_written_plainly_for_the_export():
                         {"kind": "payment_plan", "term_months": 60, "monthly_payment": 2109.26, "amount": 119105.2},
                         {"kind": "rebate", "percent": 10}]) == "4.99% APR 84 months; 60 months $2,109.26/month financed $119,105.20; Rebate 10%"
     assert offers_text([]) is None
+
+
+def test_party_labels_are_stripped_from_names():
+    from app.pipeline.engines.llm import _name
+    assert _name("Dealer\nHalwai LLC") == "Halwai LLC"
+    assert _name("Sold To: Sample Farms LLC") == "Sample Farms LLC"
+    assert _name("Customer Equipment LLC") == "Customer Equipment LLC"
+
+
+def test_webp_photos_go_to_azure_as_png(tmp_path):
+    from PIL import Image
+    from app.pipeline.preprocess import analyze
+    p = tmp_path / "quote.webp"
+    Image.new("RGB", (40, 30), "white").save(p, format="WEBP")
+    ctx = analyze(p, "image/webp", "quote.webp")
+    assert ctx.azure_bytes.startswith(b"\x89PNG")
+
+
+def test_photo_extensions_are_recognised_without_a_declared_type():
+    from app.service import guess_mime
+    assert guess_mime("quote.webp") == "image/webp"
+    assert guess_mime("quote.WEBP", "application/octet-stream") == "image/webp"
+
+
+def test_an_offer_without_figures_is_shown_as_printed():
+    from app.export import offers_text
+    assert offers_text([{"kind": "payment_plan", "description": "36 hours emi for 30 days", "term_months": 1}]) == "36 hours emi for 30 days"

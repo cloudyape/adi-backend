@@ -21,6 +21,7 @@ from app.config import get_settings
 log = logging.getLogger(__name__)
 
 PDF_MIME = "application/pdf"
+AZURE_CONVERT = {"image/webp", "image/gif"}
 IMAGE_MIMES = {"image/png", "image/jpeg", "image/jpg", "image/tiff", "image/webp", "image/bmp", "image/gif"}
 TEXT_MIMES = {"text/plain", "text/html", "text/csv"}
 DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -99,6 +100,16 @@ class DocumentContext:
     @cached_property
     def raw_bytes(self) -> bytes:
         return self.path.read_bytes()
+
+    @cached_property
+    def azure_bytes(self) -> bytes:
+        """The file as Azure Document Intelligence accepts it: it rejects WebP and GIF (400), so those go as PNG."""
+        if self.mime_type not in AZURE_CONVERT:
+            return self.raw_bytes
+        buf = io.BytesIO()
+        with Image.open(self.path) as img:
+            img.convert("RGB").save(buf, format="PNG", optimize=True)
+        return buf.getvalue()
 
     def page_images(self, max_pages: int | None = None) -> list[Image.Image]:
         """Rendered page images (PDF) or the image itself. Rendered lazily and cached."""
