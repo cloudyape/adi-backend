@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from enum import StrEnum
 
+from typing import Any
+
 from pydantic import BaseModel, Field
 
 
@@ -72,6 +74,7 @@ class LineItem(BaseModel):
     discount: float | None = Field(None, description="Discount amount for this line, in currency")
     tax_rate: float | None = Field(None, description="Total GST/VAT rate in percent, e.g. 18")
     amount: float | None = Field(None, description="Line amount as printed, before tax")
+    custom_fields: dict[str, Any] = Field(default_factory=dict, description="Values of custom line fields (settings page)")
 
 
 class ExtractedDocument(BaseModel):
@@ -106,3 +109,4 @@ class ExtractedDocument(BaseModel):
     margin_percent: float | None = Field(None, description="Margin By %: total margin as a percentage")
     notes: str | None = Field(None, description="Comment / Notes: remarks, conditions, special terms")
     margin_source: str | None = Field(None, description="Where the margin came from, e.g. the price file used")
+    custom_fields: dict[str, Any] = Field(default_factory=dict, description="Values of custom fields (settings page)")

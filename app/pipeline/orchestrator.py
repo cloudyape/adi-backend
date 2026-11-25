@@ -25,6 +25,7 @@ from app.pipeline import dealers as dealer_registry
 from app.pipeline.address import customer_state, has_options_section
 from app.pipeline.parties import fix_bill_to
 from app.pipeline.engines.us_quote import is_us
+from app.pipeline import custom
 from app.pipeline.derive import derive
 from app.pipeline.preprocess import DocumentContext
 from app.pipeline.validation import Issue, ValidationReport, validate
@@ -232,6 +233,7 @@ class Orchestrator:
             if not result.document.buyer.state:
                 result.document.buyer.state = customer_state(ctx.cache.get("azure_text") or ctx.text)
             result.warnings.extend(derive(result.document))
+            custom.fill(result.document, ctx.cache.get("azure_text") or ctx.text, dayfirst=not is_us(ctx.text))
             attempt.result = result
             attempt.validation = validate(result.document, result.engine_confidence, result.issues)
         except EngineUnavailable as exc:

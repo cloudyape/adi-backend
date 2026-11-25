@@ -46,8 +46,10 @@ TOTALISH = re.compile(r"(sub[\s-]?total|total|amount\s*due|net\s*due|balance\s*d
 SECTION_END = re.compile(r"^\s*(cash\s*details|purchase\s*options|quote\s*summary|finance\s*pricing|summary\s*of\s*charges|"
                          r"payment\s*options|trade\s*in\s*totals|totals?\s*$)", re.I)
 ITEM_BOUNDARY = re.compile(r"^\s*\(\d{4,}\)\s*(\d{6,})?\s*$")  # wholegood item-number line "(105572)"
-STOCK_LINE = re.compile(r"\bstock\s*#", re.I)
-SERIAL = re.compile(r"\b[A-Z0-9]{15,}\b|\(?serial\s*number:|\bS/N\b", re.I)
+STOCK_LINE = tuning.pattern("stock_label", "Stock # labels", "Labels of the dealer's stock / unit number line.", r"\b(?:",
+                            [r"stock\s*#"], ")", re.I)
+SERIAL = tuning.pattern("serial_label", "Serial number labels", "Serial number labels, and what a printed VIN / PIN looks like.", "",
+                        [r"\b[A-Z0-9]{15,}\b", r"\(?serial\s*number:", r"\bS/N\b"], "", re.I)
 HEADER = re.compile(r"\b(description|qty|quantity|price\s*each|sale\s+price|msrp|amount|stock\s*#|serial\s*#?)\b", re.I)
 NOISE_OPTION = re.compile(r"^(s/n|serial|engine:|stock|vin\b|\(sn:|sn:|hours?:|yr:|reprint|page\s+\d|printed|signature|"
                           r"customer|dealer|thank|subject|price|pricing|this\s+quote|quote\s+valid|all\s+prices|note|remark|"

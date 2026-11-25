@@ -99,12 +99,13 @@ def out(v: SettingsVersion, with_data: bool = False) -> dict:
          "based_on": v.based_on, "active": v.active, "activated_at": v.activated_at,
          "status": "active" if v.active else ("previously used" if v.activated_at else "draft")}
     if with_data:
-        d["data"] = v.data
+        d["data"] = tuning.upgrade(v.data)
     return d
 
 
 def diff(a: dict, b: dict) -> list[dict]:
     """What changed from settings `a` to `b`, setting by setting, for the compare view."""
+    a, b = tuning.upgrade(a), tuning.upgrade(b)
     schema = tuning.schema()
     label = {("texts", s["key"]): s["label"] for s in schema["texts"]} | \
         {("patterns", s["key"]): s["label"] for s in schema["patterns"]} | \
@@ -131,6 +132,31 @@ def diff(a: dict, b: dict) -> list[dict]:
             else:
                 item |= {"kind": "value", "before": va, "after": vb}
             out_.append(item)
+    for f in schema["fields"]:
+        fa = (a.get("field_rules") or {}).get(f["key"]) or {}
+        fb = (b.get("field_rules") or {}).get(f["key"]) or {}
+        if (fa.get("ai_rule") or "") != (fb.get("ai_rule") or ""):
+            out_.append({"group": "field_rules", "key": f["key"], "label": f"{f['label']}: AI rule", "kind": "text",
+                         "before": fa.get("ai_rule") or "", "after": fb.get("ai_rule") or ""})
+        la, lb = fa.get("labels") or [], fb.get("labels") or []
+        if la != lb:
+            out_.append({"group": "field_rules", "key": f["key"] + ".labels", "label": f"{f['label']}: label words for the AI",
+                         "kind": "list", "added": [x for x in lb if x not in la], "removed": [x for x in la if x not in lb]})
+    for k in tuning.COLUMNS:
+        ca, cb = (a.get("columns") or {}).get(k) or [], (b.get("columns") or {}).get(k) or []
+        if ca != cb:
+            out_.append({"group": "columns", "key": k, "label": f"Column headings: {k.replace('_', ' ')}", "kind": "list",
+                         "added": [x for x in cb if x not in ca], "removed": [x for x in ca if x not in cb]})
+    show = lambda c: f"{c['label']} ({c['type']}, {'each line' if c['level'] == 'line' else 'quote'}" + \
+        (", required" if c.get("required") else "") + ")"  # noqa: E731
+    cfa = {c["key"]: c for c in a.get("custom_fields") or []}
+    cfb = {c["key"]: c for c in b.get("custom_fields") or []}
+    added = [show(c) for k, c in cfb.items() if k not in cfa]
+    removed = [show(c) for k, c in cfa.items() if k not in cfb]
+    changed = [show(c) for k, c in cfb.items() if k in cfa and cfa[k] != c]
+    if added or removed or changed:
+        out_.append({"group": "custom_fields", "key": "custom_fields", "label": "Custom fields", "kind": "list",
+                     "added": added + [f"changed: {x}" for x in changed], "removed": removed})
     ra, rb = a.get("rejection_reasons") or [], b.get("rejection_reasons") or []
     if ra != rb:
         out_.append({"group": "rejection_reasons", "key": "rejection_reasons", "label": "Rejection reasons", "kind": "list",

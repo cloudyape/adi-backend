@@ -30,6 +30,9 @@ def merge(primary: ExtractedDocument, *others: ExtractedDocument | None) -> Extr
         for f in SCALARS:
             if getattr(out, f) in (None, "") and getattr(other, f) not in (None, ""):
                 setattr(out, f, getattr(other, f))
+        for k, v in other.custom_fields.items():
+            if out.custom_fields.get(k) in (None, "") and v not in (None, ""):
+                out.custom_fields[k] = v
         out.vendor = _merge_party(out.vendor, other.vendor)
         out.buyer = _merge_party(out.buyer, other.buyer)
         if not out.line_items and other.line_items:

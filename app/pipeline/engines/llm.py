@@ -22,6 +22,7 @@ import time
 import httpx
 
 from app import tuning
+from app.pipeline import custom
 from app.config import get_settings
 from app.pipeline.engines.base import EngineResult, EngineUnavailable
 from app.pipeline.normalize import parse_date
@@ -177,8 +178,6 @@ Return JSON matching the schema. Rules:
   page 2+ of the same quote are part of the document, not other documents.
 - confidence = your honest 0-1 confidence that dealer, number, date, model, base price, options and total are all correct.
 - problems = short notes on anything uncertain (handwriting, two candidate totals, totals that do not add up)."""
-tuning.register_text("llm_prompt", "AI extraction prompt", "The instructions sent to Azure OpenAI with every quote. "
-                     "The answer format (JSON schema) is fixed in code.", SYSTEM)
 
 
 class _Limiter:
@@ -326,7 +325,8 @@ def to_document(data: dict) -> ExtractedDocument:
             description=_clean(m.get("description")) or _clean(m.get("model")), series=_clean(m.get("series")),
             model=_clean(m.get("model")), stock_number=_clean(m.get("stock_number")),
             serial_number=_clean(m.get("serial_number")), options=opts, base_price=base, msrp=m.get("list_price"), quantity=qty,
-            unit_price=unit, amount=None if unit is None else round(unit * qty, 2)))
+            unit_price=unit, amount=None if unit is None else round(unit * qty, 2),
+            custom_fields=custom.coerce_all(m.get("custom_fields"), "line")))
     d = data.get("dealer") or {}
     c = data.get("customer") or {}
     deductions = [{"label": _clean(x.get("label")) or x.get("kind"), "amount": abs(float(x.get("amount") or 0)),
@@ -336,7 +336,7 @@ def to_document(data: dict) -> ExtractedDocument:
     discount = data.get("discount_total")
     discount = abs(discount) if discount else cuts
     state = (_clean(c.get("state")) or "").upper()[:2] or None
-    return ExtractedDocument(
+    doc = ExtractedDocument(
         document_type=KIND_TO_TYPE.get(kind, DocType.OTHER),
         document_number=_clean(data.get("document_number")),
         document_date=parse_date(data.get("document_date"), dayfirst=False),
@@ -350,7 +350,31 @@ def to_document(data: dict) -> ExtractedDocument:
         other_charges=data.get("fees_total"), trade_in=abs(data["trade_in"]) if data.get("trade_in") else trade,
         total=data.get("total"), offers=_offers(data.get("offers")),
         notes=_clean(data.get("notes")),
+        custom_fields=custom.coerce_all(data.get("custom_fields"), "quote"),
     )
+    from app.pipeline.field_rules import EXTENSION_ATTR
+
+    for f in tuning.extended_fields():  # fields the AI reads only because someone wrote a rule for them
+        attr, v = EXTENSION_ATTR[f.key], data.get(f.key)
+        if v is None:
+            continue
+        setattr(doc, attr, parse_date(v, dayfirst=False) if f.ai == "date" else _clean(v) if f.ai == "string" else v)
+    return doc
+
+
+def build_schema() -> dict:
+    """The answer format: the fixed schema plus custom fields and fields switched on by a rule in the settings."""
+    extra = {f.key: _n("string" if f.ai == "date" else f.ai) for f in tuning.extended_fields()}
+    quote_custom = {c["key"]: _n(custom.JSON_TYPE[c["type"]]) for c in tuning.custom_fields("quote")}
+    line_custom = {c["key"]: _n(custom.JSON_TYPE[c["type"]]) for c in tuning.custom_fields("line")}
+    if not (extra or quote_custom or line_custom):
+        return SCHEMA
+    props = dict(SCHEMA["properties"]) | extra
+    if quote_custom:
+        props["custom_fields"] = _obj(quote_custom)
+    if line_custom:
+        props["machines"] = {"type": "array", "items": _obj(MACHINE["properties"] | {"custom_fields": _obj(line_custom)})}
+    return _obj(props)
 
 
 def grounding_problems(doc: ExtractedDocument, text: str) -> list[str]:
@@ -410,8 +434,8 @@ class AzureOpenAIEngine:
                 b64 = base64.b64encode(image_to_png_bytes(img, max_side=1600)).decode()
                 content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}", "detail": "high"}})
                 images += 1
-        reply = client.complete([{"role": "system", "content": tuning.text("llm_prompt")}, {"role": "user", "content": content}],
-                                SCHEMA, s.aoai_max_output_tokens)
+        reply = client.complete([{"role": "system", "content": tuning.prompt()}, {"role": "user", "content": content}],
+                                build_schema(), s.aoai_max_output_tokens)
         choice = (reply.get("choices") or [{}])[0]
         if choice.get("finish_reason") == "length":
             raise RuntimeError("Azure OpenAI reply was cut off (raise ADI_AOAI_MAX_OUTPUT_TOKENS)")

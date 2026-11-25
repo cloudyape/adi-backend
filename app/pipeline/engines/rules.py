@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from app import tuning
 from app.pipeline.engines import us_quote
 from app.pipeline.engines.base import EngineResult
 from app.pipeline.kubota import enrich_models, normalize as normalize_dashes
@@ -18,8 +19,12 @@ from app.schemas import DocType, ExtractedDocument, LineItem, OptionItem, Party
 TITLE_RE = re.compile(r"^(tax\s+invoice|invoice|quotation|quote|estimate|proforma.*|pro-forma.*|credit note|debit note|purchase order|bill of supply|original.*|duplicate.*)$", re.I)
 BUYER_LABEL = re.compile(r"^\s*(?:bill(?:ed)?\s+to|buyer|customer|sold\s+to|ship(?:ped)?\s+to|to)\s*[:\-]\s*(?P<rest>.*)$|^\s*(?:bill(?:ed)?\s+to|buyer|customer|sold\s+to)\s*(?P<rest2>)$", re.I)
 
+QUOTE_NUMBER_LABEL = tuning.pattern(
+    "quote_number_label", "Quote number labels", "Labels printed before the quote number (Quote #, Quotation No).",
+    "(?:", [r"(?:quotation|quote|estimate)\s*(?:no\.?|number|#|ref\.?)", r"(?:quotation|quote)\s*(?=:)", r"sales\s+agreement",
+            r"document\s*#"], ")")
 NUMBER_LABELS = {
-    DocType.QUOTATION: r"(?:(?:quotation|quote|estimate)\s*(?:no\.?|number|#|ref\.?)|(?:quotation|quote)\s*(?=:)|sales\s+agreement|document\s*#)",
+    DocType.QUOTATION: None,  # QUOTE_NUMBER_LABEL (editable), filled in by number_labels()
     DocType.INVOICE: r"(?:invoice|inv|bill)\s*(?:no\.?|number|#)",
     DocType.PROFORMA: r"(?:pro[\s-]?forma\s*(?:invoice)?|pi)\s*(?:no\.?|number|#)",
     DocType.CREDIT_NOTE: r"(?:credit|debit)\s*note\s*(?:no\.?|number|#)",
@@ -27,19 +32,46 @@ NUMBER_LABELS = {
 }
 DOC_NO_VALUE = r"\s*[:\-.]?\s*#?\s*([A-Z0-9][A-Z0-9/\-_.]{1,40})"
 
-TOTAL_PATTERNS = [
-    ("total", r"(grand\s+total|total\s+amount\s+(payable|due)|amount\s+payable|net\s+payable|total\s+payable|invoice\s+total|balance\s+due|total\s+due)"),
-    ("subtotal", r"((?<!discount\s)(?<!discount)sub[\s-]?total|taxable\s+(value|amount)|total\s+before\s+tax|net\s+amount|total\s+taxable)"),
-    ("cgst", r"\bcgst\b"),
-    ("sgst", r"\b(sgst|utgst)\b"),
-    ("igst", r"\bigst\b"),
-    ("cess", r"\bcess\b"),
-    ("tax_total", r"(total\s+tax|total\s+gst|tax\s+amount|\bvat\b|total\s+vat)"),
-    ("discount_total", r"\b(discount|less)\b(?!\s*(?:sub[\s-]*total|price|pricing))"),
-    ("shipping", r"\b(shipping|freight|delivery\s+charges?|packing\s*(&|and)?\s*forwarding)\b(?!\s*(?:address|to\b|via|method|date|instructions))"),
-    ("round_off", r"\bround(ed)?[\s-]*off\b|\brounding\b"),
-]
-HEADER_SYNONYMS = {
+_LBL = "Labels of the row that holds this amount, near the bottom of the quote. Read by the rules engine."
+TOTAL_LABEL = tuning.pattern("total_label", "Grand total labels", _LBL, "(", [
+    r"grand\s+total", r"total\s+amount\s+(payable|due)", r"amount\s+payable", r"net\s+payable", r"total\s+payable",
+    r"invoice\s+total", r"balance\s+due", r"total\s+due"], ")")
+SUBTOTAL_LABEL = tuning.pattern("subtotal_label", "Subtotal labels", _LBL, "(", [
+    r"(?<!discount\s)(?<!discount)sub[\s-]?total", r"taxable\s+(value|amount)", r"total\s+before\s+tax", r"net\s+amount",
+    r"total\s+taxable"], ")")
+TAX_LABEL = tuning.pattern("tax_label", "Tax total labels", _LBL, "(", [
+    r"total\s+tax", r"total\s+gst", r"tax\s+amount", r"\bvat\b", r"total\s+vat"], ")")
+DISCOUNT_LABEL = tuning.pattern("discount_label", "Discount row labels", _LBL, r"\b(", [r"discount", r"less"],
+                                r")\b(?!\s*(?:sub[\s-]*total|price|pricing))")
+SHIPPING_LABEL = tuning.pattern("shipping_label", "Shipping labels", _LBL, r"\b(", [
+    r"shipping", r"freight", r"delivery\s+charges?", r"packing\s*(&|and)?\s*forwarding"],
+    r")\b(?!\s*(?:address|to\b|via|method|date|instructions))")
+ROUND_OFF_LABEL = tuning.pattern("round_off_label", "Round off labels", _LBL, "", [r"\bround(ed)?[\s-]*off\b", r"\brounding\b"], "")
+
+
+def total_patterns() -> list[tuple[str, str]]:
+    """(field, regex text) in the order the totals are matched; the labels come from the active settings."""
+    return [
+        ("total", TOTAL_LABEL.source), ("subtotal", SUBTOTAL_LABEL.source),
+        ("cgst", r"\bcgst\b"), ("sgst", r"\b(sgst|utgst)\b"), ("igst", r"\bigst\b"), ("cess", r"\bcess\b"),
+        ("tax_total", TAX_LABEL.source), ("discount_total", DISCOUNT_LABEL.source), ("shipping", SHIPPING_LABEL.source),
+        ("round_off", ROUND_OFF_LABEL.source),
+    ]
+
+
+DATE_LABEL = tuning.pattern("date_label", "Date labels", "Labels printed before the quote date. Read by the rules engine.",
+                            r"(?:invoice|quotation|quote|bill|document|issue|effective)?\s*(?:",
+                            [r"date(?:d)?(?:\s+issued)?", r"issued"], ")")
+DUE_DATE_LABEL = tuning.pattern("due_date_label", "Due date labels", "Labels printed before the due date.", "(?:",
+                                [r"due\s+date", r"payment\s+due", r"due\s+on", r"due\s+by"], ")")
+VALID_UNTIL_LABEL = tuning.pattern("valid_until_label", "Valid-until labels", "Labels printed before the quote's expiry date.", "(?:", [
+    r"(?:quote\s+)?valid\s*(?:until|till|upto|up\s+to|through|thru)", r"validity", r"expiry\s+date", r"expiration\s+date",
+    r"expires(?:\s+on)?", r"good\s+(?:through|until)"], ")")
+PO_LABEL = tuning.pattern("po_label", "PO number labels", "Words before 'No / Number / #' that mark a PO number.", "(?:",
+                          [r"p\.?o\.?", r"purchase\s+order"], r")\s*(?:no\.?|number|#)")
+PAYMENT_TERMS_LABEL = tuning.pattern("payment_terms_label", "Payment terms labels", "Labels printed before the payment terms.", "(",
+                                     [r"payment\s+terms?", r"terms\s+of\s+payment"], ")")
+HEADER_SYNONYMS = {  # the built-in column headings; the active settings' are in tuning.columns()
     # Dealer-quote columns first: "Base Price" must not be taken as unit price, "Margin %" not as margin amount.
     "series": ["series", "product line", "range"],
     "model": ["model", "variant"],
@@ -56,6 +88,7 @@ HEADER_SYNONYMS = {
     "tax_rate": ["gst %", "gst%", "tax %", "tax%", "gst rate", "tax rate", "vat %"],
     "amount": ["amount", "total", "value", "line total", "taxable"],
 }
+tuning.register_columns(HEADER_SYNONYMS)
 
 
 # ---------- dealer-quote fields: series, model, options, base price, margin, notes ----------
@@ -76,7 +109,8 @@ _OPTIONS_HEADER = re.compile(
     r"^\s*(optional\s+(?:equipment|accessories|extras|fitments)|options?|accessories|add[\s-]?ons|extras)\b\s*(?:included|selected)?\s*[:\-]?\s*(.*)$",
     re.I,
 )
-_NOTES_HEADER = re.compile(r"^\s*(remarks?|notes?|comments?|special\s+(?:instructions|notes))\s*[:\-]\s*(.*)$", re.I)
+_NOTES_HEADER = tuning.pattern("notes_label", "Comment / notes headings", "Headings of a remarks or notes section.", r"^\s*(",
+                               [r"remarks?", r"notes?", r"comments?", r"special\s+(?:instructions|notes)"], r")\s*[:\-]\s*(.*)$", re.I)
 
 
 def _cut(value: str) -> str:
@@ -127,7 +161,7 @@ def dealer_fields(lines: list[str]) -> dict:
                 out["options"] = parse_options_text(inline)
             else:
                 for nxt in lines[i + 1 : i + 16]:
-                    if _STOP_LINE.match(nxt) or any(re.search(p, nxt.lower()) for _, p in TOTAL_PATTERNS[:2]):
+                    if _STOP_LINE.match(nxt) or any(re.search(p, nxt.lower()) for _, p in total_patterns()[:2]):
                         break
                     if (opt := _option_from(nxt)) is not None:
                         out["options"].append(opt)
@@ -220,17 +254,14 @@ class RulesEngine:
 
         doc.document_number = self._doc_number(text, doc.document_type) or dms_number(text)
         date_text = re.sub(r"(expir\w*|valid\w*|due|delivery|inquiry|ship(?:ping)?|order|printed|birth)\s*date", "_", text, flags=re.I)
-        doc.document_date = self._labeled_date(
-            date_text, r"(?:invoice|quotation|quote|bill|document|issue|effective)?\s*(?:date(?:d)?(?:\s+issued)?|issued)", dayfirst)
-        doc.due_date = self._labeled_date(text, r"(?:due\s+date|payment\s+due|due\s+on|due\s+by)", dayfirst)
-        doc.valid_until = self._labeled_date(
-            text, r"(?:(?:quote\s+)?valid\s*(?:until|till|upto|up\s+to|through|thru)|validity|expiry\s+date|expiration\s+date|"
-                  r"expires(?:\s+on)?|good\s+(?:through|until))", dayfirst)
+        doc.document_date = self._labeled_date(date_text, DATE_LABEL.source, dayfirst)
+        doc.due_date = self._labeled_date(text, DUE_DATE_LABEL.source, dayfirst)
+        doc.valid_until = self._labeled_date(text, VALID_UNTIL_LABEL.source, dayfirst)
         if doc.document_date is None:
             doc.document_date = self._unlabelled_date(lines, dayfirst)
         if doc.due_date == doc.document_date and not re.search(r"due", text, re.I):
             doc.due_date = None
-        m = re.search(r"(?:p\.?o\.?|purchase\s+order)\s*(?:no\.?|number|#)\s*[:\-]?\s*([A-Z0-9/\-]{2,30})", text, re.I)
+        m = re.search(PO_LABEL.source + r"\s*[:\-]?\s*([A-Z0-9/\-]{2,30})", text, re.I)
         doc.po_number = m.group(1) if m and doc.document_type != DocType.PURCHASE_ORDER and re.search(r"\d", m.group(1)) else None
         doc.currency = self._currency(text)
 
@@ -304,8 +335,9 @@ class RulesEngine:
     # ---------- header fields ----------
     @staticmethod
     def _doc_number(text: str, doc_type: DocType) -> str | None:
-        order = [NUMBER_LABELS.get(doc_type)] if doc_type in NUMBER_LABELS else []
-        order += [p for t, p in NUMBER_LABELS.items() if t != doc_type]
+        labels = {**NUMBER_LABELS, DocType.QUOTATION: QUOTE_NUMBER_LABEL.source}
+        order = [labels.get(doc_type)] if doc_type in labels else []
+        order += [p for t, p in labels.items() if t != doc_type]
         order.append(r"(?:quote\s*id|document\s*(?:no\.?|number|#))")
         for label in filter(None, order):
             for m in re.finditer(label + DOC_NO_VALUE, text, re.I):
@@ -378,7 +410,7 @@ class RulesEngine:
     @staticmethod
     def _payment_terms(lines: list[str]) -> str | None:
         for i, ln in enumerate(lines):
-            m = re.search(r"(payment\s+terms?|terms\s+of\s+payment)\s*[:\-]?\s*(.*)", ln, re.I)
+            m = re.search(PAYMENT_TERMS_LABEL.source + r"\s*[:\-]?\s*(.*)", ln, re.I)
             if m:
                 val = m.group(2).strip() or (lines[i + 1] if i + 1 < len(lines) else "")
                 return val[:300] or None
@@ -394,7 +426,7 @@ class RulesEngine:
             nums = amounts_in(re.sub(r"\d+(\.\d+)?\s*%", " ", ln))  # drop rate percentages
             if not nums:
                 continue
-            for field_name, pat in TOTAL_PATTERNS:
+            for field_name, pat in total_patterns():
                 if re.search(pat, low):
                     if field_name == "total" or getattr(doc, field_name) is None:
                         if field_name == "total" and doc.total is not None:
@@ -433,7 +465,7 @@ class RulesEngine:
             cols: dict[str, int] = {}
             for ci, cell in enumerate(row):
                 low = cell.lower()
-                for field_name, syns in HEADER_SYNONYMS.items():
+                for field_name, syns in tuning.columns().items():
                     if field_name not in cols and any(s in low for s in syns):
                         # "Total"/"Taxable" header only means amount if we don't already have it
                         cols[field_name] = ci

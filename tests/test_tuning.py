@@ -14,6 +14,25 @@ ORIGINAL = {
     'options_heading': ('^\\W*(?:(?:optional|factory|selected|additional)\\s+)?(?:options?|equipment\\s+options|optional\\s+equipment|options?\\s*(?:&|and)\\s*attachments|attachments?\\s*(?:&|and)\\s*options?)\\W*$', 42),
     'totals_label': ('^(sales\\s+)?(price\\s+)?(sub\\s*-?\\s*total|total|grand\\s+total|sales\\s+(price\\s+)?total|sales\\s+tax|tax|balance(\\s+due)?|amount\\s+due|selling\\s+price\\s+net|trade\\s+(payoff|allowance))\\b.*$', 34),
 }
+# Patterns built into larger regexes (as text). stock_label gains a (?:) group so more than one label can be added.
+SOURCES = {
+    'quote_number_label': '(?:(?:quotation|quote|estimate)\\s*(?:no\\.?|number|#|ref\\.?)|(?:quotation|quote)\\s*(?=:)|sales\\s+agreement|document\\s*#)',
+    'date_label': '(?:invoice|quotation|quote|bill|document|issue|effective)?\\s*(?:date(?:d)?(?:\\s+issued)?|issued)',
+    'due_date_label': '(?:due\\s+date|payment\\s+due|due\\s+on|due\\s+by)',
+    'valid_until_label': '(?:(?:quote\\s+)?valid\\s*(?:until|till|upto|up\\s+to|through|thru)|validity|expiry\\s+date|expiration\\s+date|expires(?:\\s+on)?|good\\s+(?:through|until))',
+    'po_label': '(?:p\\.?o\\.?|purchase\\s+order)\\s*(?:no\\.?|number|#)',
+    'payment_terms_label': '(payment\\s+terms?|terms\\s+of\\s+payment)',
+    'notes_label': '^\\s*(remarks?|notes?|comments?|special\\s+(?:instructions|notes))\\s*[:\\-]\\s*(.*)$',
+    'total_label': '(grand\\s+total|total\\s+amount\\s+(payable|due)|amount\\s+payable|net\\s+payable|total\\s+payable|invoice\\s+total|balance\\s+due|total\\s+due)',
+    'subtotal_label': '((?<!discount\\s)(?<!discount)sub[\\s-]?total|taxable\\s+(value|amount)|total\\s+before\\s+tax|net\\s+amount|total\\s+taxable)',
+    'tax_label': '(total\\s+tax|total\\s+gst|tax\\s+amount|\\bvat\\b|total\\s+vat)',
+    'discount_label': '\\b(discount|less)\\b(?!\\s*(?:sub[\\s-]*total|price|pricing))',
+    'shipping_label': '\\b(shipping|freight|delivery\\s+charges?|packing\\s*(&|and)?\\s*forwarding)\\b(?!\\s*(?:address|to\\b|via|method|date|instructions))',
+    'round_off_label': '\\bround(ed)?[\\s-]*off\\b|\\brounding\\b',
+    'serial_label': '\\b[A-Z0-9]{15,}\\b|\\(?serial\\s*number:|\\bS/N\\b',
+    'stock_label': '\\b(?:stock\\s*#)',
+}
+COLUMNS = {'series': ['series', 'product line', 'range'], 'model': ['model', 'variant'], 'options': ['options', 'option', 'accessories', 'add-ons', 'addons', 'optional'], 'base_price': ['base price', 'basic price', 'ex-showroom', 'ex showroom', 'list price'], 'margin_percent': ['margin %', 'margin%', 'margin by %', 'margin (%)', 'margin pct', 'margin percent'], 'margin_amount': ['margin by', 'margin amount', 'margin amt', 'dealer margin', 'margin'], 'description': ['description', 'item', 'particulars', 'product', 'service', 'details', 'goods'], 'hsn_sac': ['hsn', 'sac'], 'quantity': ['qty', 'quantity', 'nos', 'units'], 'unit_price': ['rate', 'unit price', 'price', 'unit cost', 'mrp'], 'unit': ['uom', 'unit'], 'discount': ['disc', 'discount'], 'tax_rate': ['gst %', 'gst%', 'tax %', 'tax%', 'gst rate', 'tax rate', 'vat %'], 'amount': ['amount', 'total', 'value', 'line total', 'taxable']}
 PROMPT_SHA256 = '60fe4fac9b208a85b49d69e783d9276b2681495cadf96a6cffa27fef5e8839b0'
 SERIES = {'SVL': 'S Series', 'SSV': 'S Series', 'KX': 'K Series', 'U': 'U Series', 'B': 'B Series', 'BX': 'BX Series', 'L': 'L Series', 'LX': 'LX Series', 'MX': 'MX Series'}
 KTC_SERIES = {'SVL': 'S', 'SCL': 'SC', 'KX': 'K', 'K': 'K', 'U': 'K', 'R': 'R', 'SSV': 'SL'}
@@ -33,7 +52,9 @@ def test_default_prompt_series_and_thresholds_unchanged():
     from app.config import get_settings
 
     d = tuning.defaults()
-    assert hashlib.sha256(d["texts"]["llm_prompt"].encode()).hexdigest() == PROMPT_SHA256
+    assert hashlib.sha256(tuning.prompt().encode()).hexdigest() == PROMPT_SHA256
+    with tuning.use(d):
+        assert hashlib.sha256(tuning.prompt().encode()).hexdigest() == PROMPT_SHA256
     assert d["mappings"]["series_by_prefix"] == SERIES
     assert d["mappings"]["ktc_series_by_prefix"] == KTC_SERIES
     assert d["thresholds"]["accept_confidence"] == get_settings().accept_confidence
@@ -61,4 +82,83 @@ def test_clean_rejects_broken_patterns_and_empty_prompt():
     data["texts"]["llm_prompt"] = "  "
     with pytest.raises(ValueError) as exc:
         tuning.clean(data)
-    assert "(unclosed" in str(exc.value) and "prompt" in str(exc.value).lower()
+    assert "(unclosed" in str(exc.value) and "instructions" in str(exc.value).lower()
+
+
+@pytest.mark.parametrize("key", sorted(SOURCES))
+def test_label_patterns_used_as_text_are_the_original_regexes(key):
+    assert tuning.LivePattern(key).source == SOURCES[key]
+
+
+def test_default_column_headings_unchanged():
+    tuning.defaults()
+    assert tuning.columns() == COLUMNS
+
+
+def test_editing_one_field_rule_changes_only_that_rule_in_place():
+    from app.pipeline.engines.llm import SYSTEM
+
+    data = tuning.defaults()
+    old = data["field_rules"]["document_number"]["ai_rule"]
+    data["field_rules"]["document_number"]["ai_rule"] = old + " Ignore 'Deal #' on finance pages."
+    with tuning.use(tuning.clean(data)):
+        assert tuning.prompt() == SYSTEM.replace(old, old + " Ignore 'Deal #' on finance pages.")
+
+
+def test_settings_saved_in_the_old_one_prompt_format_still_work():
+    from app.pipeline.engines.llm import SYSTEM
+
+    old = tuning.defaults()
+    old.pop("format"), old.pop("field_rules"), old.pop("columns"), old.pop("custom_fields")
+    old["texts"]["llm_prompt"] = SYSTEM
+    del old["patterns"]["po_label"], old["patterns"]["stock_label"]  # became editable later
+    up = tuning.upgrade(old)
+    assert up["patterns"]["po_label"] == list(tuning.PATTERNS["po_label"].fragments)
+    assert set(up["field_rules"]) == set(tuning.FIELDS) and set(up["columns"]) == set(tuning.COLUMNS)
+    with tuning.use(old):
+        assert tuning.prompt() == SYSTEM
+    assert tuning.clean(old)["field_rules"]["total"]["ai_rule"].startswith("- Cash vs finance")
+
+
+def test_a_rule_for_a_field_the_ai_skipped_adds_it_to_the_answer_format():
+    from app.pipeline.engines.llm import SCHEMA, build_schema, to_document
+
+    assert build_schema() is SCHEMA and "po_number" not in SCHEMA["properties"]
+    data = tuning.defaults()
+    data["field_rules"]["po_number"] = {"ai_rule": "po_number = the customer's purchase order number.", "labels": ["Cust PO"]}
+    with tuning.use(tuning.clean(data)):
+        schema = build_schema()
+        assert schema["properties"]["po_number"] == {"type": ["string", "null"]} and "po_number" in schema["required"]
+        assert "purchase order number" in tuning.prompt() and '"Cust PO"' in tuning.prompt()
+        assert to_document({"po_number": " 4471 ", "machines": []}).po_number == "4471"
+
+
+def test_custom_fields_are_asked_of_the_ai_found_by_label_and_can_be_required():
+    from app.pipeline import custom
+    from app.pipeline.engines.llm import build_schema, to_document
+    from app.pipeline.validation import validate
+    from app.schemas import ExtractedDocument
+
+    data = tuning.defaults()
+    data["custom_fields"] = [
+        {"label": "Delivery date", "type": "date", "level": "quote", "required": True, "labels": [r"deliver(?:y)?\s+date"]},
+        {"label": "Hours", "type": "number", "level": "line", "ai_rule": "Engine hours of a used machine."},
+        {"label": "Delivery date", "type": "yesno"},  # same name: gets its own key
+    ]
+    clean = tuning.clean(data)
+    assert [c["key"] for c in clean["custom_fields"]] == ["delivery_date", "hours", "delivery_date_2"]
+    with tuning.use(clean):
+        schema = build_schema()
+        assert schema["properties"]["custom_fields"]["properties"]["delivery_date"] == {"type": ["string", "null"]}
+        assert schema["properties"]["machines"]["items"]["properties"]["custom_fields"]["properties"]["hours"] == {"type": ["number", "null"]}
+        assert "machines[].custom_fields.hours = Hours" in tuning.prompt()
+        doc = to_document({"custom_fields": {"delivery_date": "03/15/2026", "delivery_date_2": "yes"},
+                           "machines": [{"model": "SVL75-3", "base_price": 1, "custom_fields": {"hours": "1,250"}}]})
+        assert doc.custom_fields == {"delivery_date": "2026-03-15", "delivery_date_2": True}
+        assert doc.line_items[0].custom_fields == {"hours": 1250.0}
+
+        empty = ExtractedDocument()
+        assert any(i.field == "custom_fields.delivery_date" and i.severity == "error" for i in validate(empty).issues)
+        custom.fill(empty, "QUOTE 1234\nDelivery Date: 04/02/2026     Salesman: Joe\n")
+        assert empty.custom_fields["delivery_date"] == "2026-04-02"
+        assert not any(i.field.startswith("custom_fields") for i in validate(empty).issues)

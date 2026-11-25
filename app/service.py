@@ -370,7 +370,7 @@ def _upsert_record(session: Session, doc: Document, data: ExtractedDocument, *, 
     rec.buyer_name, rec.buyer_gstin = data.buyer.name, (data.buyer.gstin or "")[:15] or None
     rec.data = data.model_dump(mode="json")
     rec.line_items = [
-        LineItemRow(position=i, **li.model_dump(mode="json", exclude={"stock_number", "serial_number"}))  # full line kept in record.data
+        LineItemRow(position=i, **li.model_dump(mode="json", exclude={"stock_number", "serial_number", "custom_fields"}))  # full line kept in record.data
         for i, li in enumerate(data.line_items)
     ]
     if verified_by:

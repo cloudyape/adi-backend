@@ -195,6 +195,18 @@ def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
         check(bool(doc.cgst or doc.sgst) == same_state, "igst", "place_of_supply",
               "intra-state supply should use CGST+SGST; inter-state should use IGST", "warning")
 
+    for f in tuning.custom_fields():  # custom fields marked required on the settings page
+        if not f.get("required"):
+            continue
+        if f.get("level") == "line":
+            for i, li in enumerate(doc.line_items):
+                if li.model:
+                    check(li.custom_fields.get(f["key"]) is not None, f"line_items[{i}].custom_fields.{f['key']}", "missing",
+                          f"{f['label']} is missing for {li.model}", "error")
+        else:
+            check(doc.custom_fields.get(f["key"]) is not None, f"custom_fields.{f['key']}", "missing",
+                  f"{f['label']} is missing", "error")
+
     for fld, code, msg, sev in extra or []:  # engine-reported problems, e.g. values not found in the source text
         check(False, fld, code, msg, sev)
 
