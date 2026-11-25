@@ -21,6 +21,7 @@ import time
 
 import httpx
 
+from app import tuning
 from app.config import get_settings
 from app.pipeline.engines.base import EngineResult, EngineUnavailable
 from app.pipeline.normalize import parse_date
@@ -176,6 +177,8 @@ Return JSON matching the schema. Rules:
   page 2+ of the same quote are part of the document, not other documents.
 - confidence = your honest 0-1 confidence that dealer, number, date, model, base price, options and total are all correct.
 - problems = short notes on anything uncertain (handwriting, two candidate totals, totals that do not add up)."""
+tuning.register_text("llm_prompt", "AI extraction prompt", "The instructions sent to Azure OpenAI with every quote. "
+                     "The answer format (JSON schema) is fixed in code.", SYSTEM)
 
 
 class _Limiter:
@@ -407,7 +410,7 @@ class AzureOpenAIEngine:
                 b64 = base64.b64encode(image_to_png_bytes(img, max_side=1600)).decode()
                 content.append({"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}", "detail": "high"}})
                 images += 1
-        reply = client.complete([{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}],
+        reply = client.complete([{"role": "system", "content": tuning.text("llm_prompt")}, {"role": "user", "content": content}],
                                 SCHEMA, s.aoai_max_output_tokens)
         choice = (reply.get("choices") or [{}])[0]
         if choice.get("finish_reason") == "length":

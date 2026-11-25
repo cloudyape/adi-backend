@@ -16,7 +16,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 
-from app.config import get_settings
+from app import tuning
 from app.pipeline.engines.azure_di import AzureHighResFallback, AzureInvoiceEngine, AzureReadRulesEngine
 from app.pipeline.engines.base import Engine, EngineResult, EngineUnavailable
 from app.pipeline.engines.llm import AzureOpenAIEngine
@@ -120,7 +120,6 @@ class Orchestrator:
         self.ladder = sorted(ladder or default_ladder(), key=lambda e: e.tier)
 
     def run(self, ctx: DocumentContext, complexity: Complexity, doc_type: DocType | None) -> Outcome:
-        settings = get_settings()
         start = START_TIER[complexity]
         # A doc with no text at all can't be handled by the rules engine regardless of score.
         if start == 1 and not ctx.has_usable_text:
@@ -139,7 +138,7 @@ class Orchestrator:
             # than right in evaluation): a quote the LLM can't settle goes to a person instead.
             skip |= {"azure_invoice", "azure_invoice_highres"}
         for engine in (e for e in self.ladder if e.tier >= start and e.name not in skip):
-            if outcome.total_cost >= settings.max_cost_per_document_usd:
+            if outcome.total_cost >= tuning.number("max_cost_per_document_usd"):
                 log.warning("cost cap reached for %s, stopping escalation", ctx.filename)
                 break
             if not engine.available():
@@ -176,9 +175,8 @@ class Orchestrator:
         machine model and its price. Any disagreement - or the LLM saying the pages hold several documents or
         aren't a quote (a missed split, a finance contract) - sends the quote to a person with both values.
         """
-        settings = get_settings()
         best = outcome.best
-        if settings.cross_check_min_pages <= 0 or ctx.page_count < settings.cross_check_min_pages:
+        if tuning.number("cross_check_min_pages") <= 0 or ctx.page_count < tuning.number("cross_check_min_pages"):
             return
         if best.engine == AzureOpenAIEngine.name:
             # second opinion = the rules' own reading, when they produced the key fields
@@ -189,7 +187,7 @@ class Orchestrator:
             check = max(others, key=lambda a: a.score)
         else:
             llm = next((e for e in self.ladder if e.name == AzureOpenAIEngine.name), None)
-            if llm is None or not llm.available() or outcome.total_cost >= settings.max_cost_per_document_usd:
+            if llm is None or not llm.available() or outcome.total_cost >= tuning.number("max_cost_per_document_usd"):
                 return
             ctx.cache["second_check"] = True
             try:
@@ -200,7 +198,7 @@ class Orchestrator:
             outcome.attempts.append(check)
             if check.result is None:
                 return  # the second opinion failed to run: keep the first result rather than block on an outage
-        problems = disagreements(best, check, settings.amount_tolerance)
+        problems = disagreements(best, check, tuning.number("amount_tolerance"))
         if not problems and check.engine == AzureOpenAIEngine.name:
             # Both reads agree on the numbers. The rules often read the dealer from a web address or glued
             # letterhead text ("Rjvequipment"); the LLM reads the printed name, so its spelling wins.

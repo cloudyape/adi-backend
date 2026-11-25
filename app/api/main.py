@@ -12,7 +12,7 @@ from pydantic import BaseModel
 from sqlalchemy import Integer, cast, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from app import worker
+from app import compare, settings_store, tuning, worker
 from app.config import get_settings
 from app.db import get_session, init_db
 from app.ingestion.graph import GraphNotConfigured
@@ -20,7 +20,10 @@ from app.models import Document, ExtractionAttempt, FinancialRecord
 from app.pipeline.preprocess import _tesseract_available
 from app.schemas import DocStatus, ExtractedDocument
 from app.models import Dealer, PriceEntry, PriceFile
-from app.service import guess_mime, import_price_file, packet_summary, recompute_margins, review, store_document
+from app.models import SettingsTest
+from app.service import (delete_document, guess_mime, import_price_file, mark_for_reprocess, packet_summary,
+                         recompute_margins, rejected_rows, rejected_xlsx, reprocess_selection, review, store_document,
+                         trial_candidates)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -80,6 +83,7 @@ def doc_summary(d: Document, packet: dict | None = None, prog: tuple | None = No
         "document_date": rec.document_date if rec else None, "total": rec.total if rec else None,
         "currency": rec.currency if rec else None,
         "parent_id": d.parent_id, "page_start": d.page_start, "page_end": d.page_end,
+        "settings_version": d.settings_version,
     }
 
 
@@ -103,8 +107,10 @@ def doc_detail(d: Document) -> dict:
             "success": a.success, "accepted": a.accepted, "skipped": a.skipped, "confidence": a.confidence,
             "validation": a.validation, "error": a.error, "result": a.result,
         } for a in d.attempts],
-        "reviews": [{"action": r.action, "reviewer": r.reviewer, "comment": r.comment, "changes": r.changes,
-                     "created_at": r.created_at} for r in d.reviews],
+        "reviews": [{"action": r.action, "reviewer": r.reviewer, "comment": r.comment, "reason": r.reason,
+                     "changes": r.changes, "created_at": r.created_at} for r in d.reviews],
+        "previous_settings_version": d.previous_settings_version, "previous_status": d.previous_status,
+        "changes_since_reprocess": compare.changes(d.previous_data, d.record.data if d.record else None),
         "parent": {"id": d.parent.id, "filename": d.parent.filename} if d.parent else None,
         "children": [doc_summary(c, None, prog.get(c.id)) for c in d.children],
         "packet": packet_summary(d) if d.children else None,
@@ -134,7 +140,7 @@ def queue() -> dict:
 
 
 @app.get("/api/config")
-def config() -> dict:
+def config(session: Session = Depends(get_session)) -> dict:
     s = get_settings()
     return {
         "engines": {
@@ -149,9 +155,14 @@ def config() -> dict:
         },
         "graph_configured": bool(s.graph_tenant_id and s.graph_client_id and s.graph_client_secret and s.graph_mailbox),
         "graph_poll_enabled": s.graph_poll_enabled,
-        "accept_confidence": s.accept_confidence,
-        "max_cost_per_document_usd": s.max_cost_per_document_usd,
+        "accept_confidence": _active_number(session, "accept_confidence"),
+        "max_cost_per_document_usd": _active_number(session, "max_cost_per_document_usd"),
     }
+
+
+def _active_number(session: Session, key: str) -> float:
+    with tuning.use(settings_store.active_data(session)[0]):
+        return tuning.number(key)
 
 
 @app.get("/api/stats")
@@ -249,18 +260,80 @@ async def upload(files: list[UploadFile] = File(...), session: Session = Depends
 
 
 @app.post("/api/documents/{doc_id}/reprocess")
-def reprocess(doc_id: int, session: Session = Depends(get_session)) -> dict:
+def reprocess(doc_id: int, force: bool = False, session: Session = Depends(get_session)) -> dict:
+    """Extract the quote again with the active settings version. An approved quote needs force=true."""
     d = _load(session, doc_id)
-    d.status = DocStatus.RECEIVED
+    if d.status == DocStatus.APPROVED and not force:
+        raise HTTPException(409, "this quote is approved; reprocessing replaces the approved data")
+    mark_for_reprocess(d)
     session.commit()
     worker.enqueue(doc_id)
-    return {"queued": doc_id}
+    return {"queued": doc_id, "settings_version": settings_store.active_data(session)[1]}
+
+
+class BulkReprocessIn(BaseModel):
+    document_ids: list[int] | None = None
+    status: str | None = None  # e.g. "rejected"
+    reason: str | None = None  # with status=rejected: only quotes rejected for this reason
+    dry_run: bool = False  # only count them and estimate the cost
+
+
+@app.post("/api/reprocess")
+def reprocess_many(body: BulkReprocessIn, session: Session = Depends(get_session)) -> dict:
+    """Reprocess several quotes with the active settings. Approved quotes are skipped. The cost estimate is what
+    the same quotes cost the last time they were processed."""
+    docs, skipped = reprocess_selection(session, body.document_ids, body.status, body.reason)
+    out = {"count": len(docs), "skipped": skipped, "settings_version": settings_store.active_data(session)[1],
+           "estimated_cost_usd": round(sum(d.total_cost_usd or 0 for d in docs), 4)}
+    if body.dry_run:
+        return out
+    for d in docs:
+        mark_for_reprocess(d)
+    session.commit()
+    for d in docs:
+        worker.enqueue(d.id)
+    return out | {"queued": [d.id for d in docs]}
+
+
+@app.delete("/api/documents/{doc_id}")
+def remove_document(doc_id: int, session: Session = Depends(get_session)) -> dict:
+    """Delete a quote and its extracted data for good (a merged PDF takes its quotes with it)."""
+    try:
+        return {"deleted": delete_document(session, doc_id)}
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/rejected")
+def list_rejected(reason: str | None = None, q: str | None = None, date_from: str | None = None,
+                  date_to: str | None = None, session: Session = Depends(get_session)) -> dict:
+    rows = rejected_rows(session, reason, q, date_from, date_to)
+    counts: dict[str, int] = {}
+    for r in rejected_rows(session):
+        counts[r["reason"]] = counts.get(r["reason"], 0) + 1
+    return {"total": len(rows), "items": rows,
+            "reasons": sorted(({"reason": k, "count": v} for k, v in counts.items()), key=lambda x: -x["count"])}
+
+
+@app.get("/api/rejected.xlsx")
+def export_rejected(request: Request, reason: str | None = None, q: str | None = None, date_from: str | None = None,
+                    date_to: str | None = None, session: Session = Depends(get_session)) -> Response:
+    # Links go to the dashboard: take its address from the page the download started on (behind nginx or the Vite
+    # proxy, base_url is the backend's internal address)
+    from urllib.parse import urlsplit
+
+    ref = urlsplit(request.headers.get("referer") or "")
+    base = f"{ref.scheme}://{ref.netloc}" if ref.scheme and ref.netloc else str(request.base_url)
+    data = rejected_xlsx(rejected_rows(session, reason, q, date_from, date_to), base)
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="Rejected quotes.xlsx"'})
 
 
 class ReviewIn(BaseModel):
     action: str  # approve | reject | correct
     reviewer: str | None = None
     comment: str | None = None
+    reason: str | None = None  # required to reject
     data: ExtractedDocument | None = None
 
 
@@ -269,7 +342,7 @@ def submit_review(doc_id: int, body: ReviewIn, session: Session = Depends(get_se
     if body.action not in {"approve", "reject", "correct"}:
         raise HTTPException(422, "action must be approve, reject or correct")
     try:
-        review(session, doc_id, body.action, body.reviewer, body.comment, body.data)
+        review(session, doc_id, body.action, body.reviewer, body.comment, body.data, body.reason)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     session.expire_all()
@@ -414,3 +487,117 @@ def set_price_file_active(pf_id: int, body: PriceFilePatch, session: Session = D
     pf.active = body.active
     session.commit()
     return _pf(pf) | {"records_recalculated": recompute_margins(session)}
+
+
+# ---------- editable extraction settings, with versions ----------
+def _version_or_404(session: Session, version: int):
+    try:
+        return settings_store.get(session, version)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/api/settings")
+def get_extraction_settings(session: Session = Depends(get_session)) -> dict:
+    """The active version (with its values), every version, the field labels, and the built-in defaults."""
+    from app.models import SettingsVersion
+
+    active = settings_store.ensure_seeded(session)
+    versions = session.scalars(select(SettingsVersion).order_by(SettingsVersion.version.desc())).all()
+    return {"active": settings_store.out(active, with_data=True), "versions": [settings_store.out(v) for v in versions],
+            "schema": tuning.schema(), "defaults": tuning.defaults()}
+
+
+@app.get("/api/settings/versions/{version}")
+def get_settings_version(version: int, session: Session = Depends(get_session)) -> dict:
+    return settings_store.out(_version_or_404(session, version), with_data=True)
+
+
+class SettingsIn(BaseModel):
+    data: dict
+    note: str | None = None
+    created_by: str | None = None
+    based_on: int | None = None
+    activate: bool = False
+
+
+@app.post("/api/settings/versions")
+def save_settings_version(body: SettingsIn, session: Session = Depends(get_session)) -> dict:
+    """Save edited settings as a new version (a draft unless activate=true)."""
+    try:
+        v = settings_store.save(session, body.data, body.note, body.created_by, body.based_on, body.activate)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return settings_store.out(v, with_data=True)
+
+
+class ActivateIn(BaseModel):
+    by: str | None = None
+
+
+@app.post("/api/settings/versions/{version}/activate")
+def activate_settings_version(version: int, body: ActivateIn, session: Session = Depends(get_session)) -> dict:
+    """Use this version from now on. Going back to an older version saves it again as a new version (a revert)."""
+    _version_or_404(session, version)
+    return settings_store.out(settings_store.activate(session, version, body.by), with_data=True)
+
+
+@app.post("/api/settings/reset")
+def reset_settings(body: ActivateIn, session: Session = Depends(get_session)) -> dict:
+    """A new draft version holding the built-in defaults."""
+    return settings_store.out(settings_store.reset_to_defaults(session, body.by), with_data=True)
+
+
+@app.get("/api/settings/compare")
+def compare_settings(a: int, b: int, session: Session = Depends(get_session)) -> dict:
+    va, vb = _version_or_404(session, a), _version_or_404(session, b)
+    return {"a": a, "b": b, "changes": settings_store.diff(va.data, vb.data)}
+
+
+class TrialIn(BaseModel):
+    reason: str | None = None  # take recently rejected quotes with this reason...
+    limit: int = 10
+    document_ids: list[int] | None = None  # ...or exactly these quotes
+    created_by: str | None = None
+
+
+def _test_out(t: SettingsTest) -> dict:
+    results = t.results or []
+    done = [r for r in results if not r.get("error")]
+    return {"id": t.id, "version": t.version, "status": t.status, "created_by": t.created_by, "created_at": t.created_at,
+            "finished_at": t.finished_at, "error": t.error, "total": len(t.document_ids or []), "done": len(results),
+            "passed": sum(1 for r in done if r.get("passed")), "failed": sum(1 for r in done if not r.get("passed")),
+            "errors": len(results) - len(done), "cost_usd": round(sum(r.get("cost_usd") or 0 for r in results), 4),
+            "results": results}
+
+
+@app.post("/api/settings/versions/{version}/tests")
+def start_settings_test(version: int, body: TrialIn, session: Session = Depends(get_session)) -> dict:
+    """Try a version on sample quotes (recently rejected ones by default) without changing them."""
+    import threading
+
+    from app.service import run_settings_test
+
+    _version_or_404(session, version)
+    ids = body.document_ids or trial_candidates(session, body.reason, max(1, min(body.limit, 50)))
+    if not ids:
+        raise HTTPException(400, "no rejected quotes to test on" + (f" with the reason '{body.reason}'" if body.reason else ""))
+    t = SettingsTest(version=version, document_ids=ids, results=[], created_by=body.created_by)
+    session.add(t)
+    session.commit()
+    threading.Thread(target=run_settings_test, args=(t.id,), daemon=True, name=f"settings-test-{t.id}").start()
+    return _test_out(t)
+
+
+@app.get("/api/settings/tests/{test_id}")
+def get_settings_test(test_id: int, session: Session = Depends(get_session)) -> dict:
+    t = session.get(SettingsTest, test_id)
+    if t is None:
+        raise HTTPException(404, "test not found")
+    return _test_out(t)
+
+
+@app.get("/api/settings/versions/{version}/tests")
+def list_settings_tests(version: int, session: Session = Depends(get_session)) -> dict:
+    rows = session.scalars(select(SettingsTest).where(SettingsTest.version == version).order_by(SettingsTest.id.desc())).all()
+    return {"items": [_test_out(t) for t in rows]}

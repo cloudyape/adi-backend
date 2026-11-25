@@ -3,16 +3,24 @@ from __future__ import annotations
 
 import re
 
+from app import tuning
+
 STATES = ("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK "
           "OR PA RI SC SD TN TX UT VT VA WA WV WI WY").split()
 NAMES = {"FLORIDA": "FL", "GEORGIA": "GA", "ALABAMA": "AL", "TENNESSEE": "TN", "KENTUCKY": "KY", "MISSISSIPPI": "MS",
          "CAROLINA": None, "VIRGINIA": "VA", "MISSOURI": "MO", "DELAWARE": "DE", "TEXAS": "TX", "OHIO": "OH"}
 CITY_ST_ZIP = re.compile(r"\b(" + "|".join(STATES) + r"|" + "|".join(k for k, v in NAMES.items() if v) + r")\.?,?\s+(\d{5})(?:-\d{4})?\b")
-CUSTOMER = re.compile(r"(customer|bill(?:ing)?\s*(?:to|address)|sold\s*to|ship(?:ping)?\s*(?:to|address)|purchaser|buyer|name\s*:)", re.I)
+CUSTOMER = tuning.pattern(
+    "customer_line", "Customer address labels", "Words that start the customer's address block, used to find the customer's state.",
+    "(", [r"customer", r"bill(?:ing)?\s*(?:to|address)", r"sold\s*to", r"ship(?:ping)?\s*(?:to|address)", r"purchaser", r"buyer",
+          r"name\s*:"], ")", re.I)
 
 
-OPTIONS_HEADING = re.compile(r"^\W*(?:(?:optional|factory|selected|additional)\s+)?(?:options?|equipment\s+options|optional\s+equipment|"
-                             r"options?\s*(?:&|and)\s*attachments|attachments?\s*(?:&|and)\s*options?)\W*$", re.I | re.M)
+OPTIONS_HEADING = tuning.pattern(
+    "options_heading", "Options section headings", "Headings that start a list of options under a machine (Options, Optional Equipment).",
+    r"^\W*(?:(?:optional|factory|selected|additional)\s+)?(?:",
+    [r"options?", r"equipment\s+options", r"optional\s+equipment", r"options?\s*(?:&|and)\s*attachments",
+     r"attachments?\s*(?:&|and)\s*options?"], r")\W*$", re.I | re.M)
 
 
 def has_options_section(text: str) -> bool:

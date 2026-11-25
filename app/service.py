@@ -12,6 +12,7 @@ from typing import Callable
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app import compare, settings_store, tuning
 from app.config import get_settings
 from app.models import (Dealer, Document, Email, ExtractionAttempt, FinancialRecord, LineItemRow, PriceEntry, PriceFile,
                         ReviewAction)
@@ -126,11 +127,22 @@ def unreadable_reason(doc: Document) -> str | None:
 
 def process_document(session: Session, doc_id: int, orchestrator: Orchestrator | None = None,
                      enqueue: Callable[[int], None] | None = None) -> Document:
-    """Extract one document. A merged PDF of several quotes is split first and each quote is processed as a
-    child document: through `enqueue` (background worker) when given, else inline."""
+    """Extract one document with the active settings version. A merged PDF of several quotes is split first and
+    each quote is processed as a child document: through `enqueue` (background worker) when given, else inline."""
+    data, version = settings_store.active_data(session)
+    with tuning.use(data):
+        return _process_document(session, doc_id, orchestrator, enqueue, version)
+
+
+def _process_document(session: Session, doc_id: int, orchestrator: Orchestrator | None,
+                      enqueue: Callable[[int], None] | None, settings_version: int | None) -> Document:
     doc = session.get(Document, doc_id)
     if doc is None:
         raise ValueError(f"document {doc_id} not found")
+    if doc.record is not None:  # reprocessing: keep what it said before, for the before/after view
+        doc.previous_data = doc.record.data
+        doc.previous_settings_version = doc.settings_version
+    doc.settings_version = settings_version
     doc.status, doc.error = DocStatus.PROCESSING, None
     session.commit()
     report_progress(doc.id, "Opening the file", 3)
@@ -368,10 +380,22 @@ def _upsert_record(session: Session, doc: Document, data: ExtractedDocument, *, 
 
 
 def review(session: Session, doc_id: int, action: str, reviewer: str | None, comment: str | None,
-           corrected: ExtractedDocument | None = None) -> Document:
+           corrected: ExtractedDocument | None = None, reason: str | None = None) -> Document:
+    data, _version = settings_store.active_data(session)
+    with tuning.use(data):
+        return _review(session, doc_id, action, reviewer, comment, corrected, reason)
+
+
+def _review(session: Session, doc_id: int, action: str, reviewer: str | None, comment: str | None,
+            corrected: ExtractedDocument | None, reason: str | None) -> Document:
     doc = session.get(Document, doc_id)
     if doc is None:
         raise ValueError(f"document {doc_id} not found")
+    reason = (reason or "").strip() or None
+    if action == "reject" and not reason:
+        raise ValueError("pick a reason for the rejection")
+    if action == "reject" and reason == "Other" and not (comment or "").strip():
+        raise ValueError("describe the problem when the reason is Other")
     changes = None
     if corrected is not None:
         before = doc.record.data if doc.record else {}
@@ -400,7 +424,8 @@ def review(session: Session, doc_id: int, action: str, reviewer: str | None, com
         doc.status = DocStatus.REJECTED
     elif action == "correct":
         doc.status = DocStatus.NEEDS_REVIEW
-    session.add(ReviewAction(document=doc, action=action, reviewer=reviewer, comment=comment, changes=changes))
+    session.add(ReviewAction(document=doc, action=action, reviewer=reviewer, comment=comment, changes=changes,
+                             reason=reason if action == "reject" else None))
     session.commit()
     return doc
 
@@ -482,3 +507,214 @@ def recompute_margins(session: Session) -> int:
             changed += 1
     session.commit()
     return changed
+
+
+# ---------- rejected quotes ----------
+def last_rejection(doc: Document) -> ReviewAction | None:
+    return next((r for r in reversed(doc.reviews) if r.action == "reject"), None)
+
+
+def rejected_rows(session: Session, reason: str | None = None, q: str | None = None,
+                  date_from: str | None = None, date_to: str | None = None) -> list[dict]:
+    """Rejected quotes with why, who and when, newest rejection first."""
+    from sqlalchemy.orm import selectinload
+
+    docs = session.scalars(select(Document).where(Document.status == DocStatus.REJECTED).options(
+        selectinload(Document.record), selectinload(Document.reviews), selectinload(Document.parent))).all()
+    rows = []
+    for d in docs:
+        r = last_rejection(d)
+        rec = d.record.data if d.record else {}
+        row = {
+            "id": d.id, "filename": d.filename, "parent_filename": d.parent.filename if d.parent else None,
+            "page_start": d.page_start, "page_end": d.page_end,
+            "dealer": (rec.get("vendor") or {}).get("name"), "customer": (rec.get("buyer") or {}).get("name"),
+            "document_number": rec.get("document_number"), "document_date": rec.get("document_date"),
+            "total": rec.get("total"), "currency": rec.get("currency"),
+            "models": ", ".join(li.get("model") for li in rec.get("line_items") or [] if li.get("model")) or None,
+            "reason": (r.reason if r else None) or "No reason given", "note": r.comment if r else None,
+            "rejected_by": r.reviewer if r else None, "rejected_at": r.created_at if r else d.updated_at,
+            "settings_version": d.settings_version, "final_engine": d.final_engine, "error": d.error,
+        }
+        when = (row["rejected_at"].date().isoformat() if row["rejected_at"] else "")
+        if reason and row["reason"] != reason:
+            continue
+        if date_from and when < date_from or date_to and when > date_to:
+            continue
+        if q and q.lower() not in " ".join(str(row[k] or "") for k in ("filename", "parent_filename", "dealer", "customer",
+                                                                        "document_number", "models", "note")).lower():
+            continue
+        rows.append(row)
+    rows.sort(key=lambda r: (r["rejected_at"] is None, r["rejected_at"]), reverse=True)
+    return rows
+
+
+def rejected_xlsx(rows: list[dict], base_url: str) -> bytes:
+    import io
+
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    from openpyxl.utils import get_column_letter
+
+    cols = [("Rejected on", "rejected_at"), ("Reason", "reason"), ("Note", "note"), ("Rejected by", "rejected_by"),
+            ("Dealer", "dealer"), ("Customer", "customer"), ("Quote number", "document_number"), ("Quote date", "document_date"),
+            ("Models", "models"), ("Total", "total"), ("File", "file"), ("Pages", "pages"), ("Settings version", "settings_version"),
+            ("Read by", "final_engine"), ("Link", "link")]
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Rejected quotes"
+    ws.append([c for c, _ in cols])
+    for cell in ws[1]:
+        cell.font = Font(bold=True)
+    for r in rows:
+        pages = "" if not r["page_start"] else (str(r["page_start"]) if r["page_start"] == r["page_end"] else f"{r['page_start']}-{r['page_end']}")
+        values = r | {"file": r["parent_filename"] or r["filename"], "pages": pages,
+                      "rejected_at": r["rejected_at"].replace(tzinfo=None) if r["rejected_at"] else None,
+                      "settings_version": f"v{r['settings_version']}" if r["settings_version"] else None,
+                      "link": f"{base_url.rstrip('/')}/documents/{r['id']}"}
+        ws.append([values[k] for _, k in cols])
+        ws.cell(ws.max_row, 1).number_format = "yyyy-mm-dd hh:mm"
+        ws.cell(ws.max_row, 10).number_format = "#,##0.00"
+    for i, (title, _) in enumerate(cols, 1):
+        width = max([len(title)] + [len(str(c.value or "")) for c in ws[get_column_letter(i)][1:200]])
+        ws.column_dimensions[get_column_letter(i)].width = min(max(width + 2, 10), 60)
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+# ---------- delete ----------
+def delete_document(session: Session, doc_id: int) -> list[int]:
+    """Delete a quote, its extracted data and its stored file (and, for a merged PDF, every quote in it)."""
+    from sqlalchemy import delete
+
+    from app.models import DocumentProgress, Job
+
+    doc = session.get(Document, doc_id)
+    if doc is None:
+        raise ValueError(f"document {doc_id} not found")
+    docs = [doc, *doc.children]
+    ids = [d.id for d in docs]
+    paths = [Path(d.storage_path) for d in docs if d.storage_path]
+    session.execute(delete(Job).where(Job.document_id.in_(ids)))
+    session.execute(delete(DocumentProgress).where(DocumentProgress.document_id.in_(ids)))
+    session.delete(doc)
+    session.commit()
+    for p in paths:
+        still_used = session.scalar(select(func.count()).select_from(Document).where(Document.storage_path == str(p)))
+        if not still_used:
+            p.unlink(missing_ok=True)
+    return ids
+
+
+# ---------- reprocess with the latest settings ----------
+def reprocess_selection(session: Session, ids: list[int] | None = None, status: str | None = None,
+                        reason: str | None = None) -> tuple[list[Document], list[dict]]:
+    """Quotes to reprocess, and the ones left alone with why. Approved quotes are never reprocessed in bulk."""
+    if ids:
+        docs = list(session.scalars(select(Document).where(Document.id.in_(ids))))
+    elif status == DocStatus.REJECTED:
+        docs = [session.get(Document, r["id"]) for r in rejected_rows(session, reason=reason)]
+    elif status:
+        docs = list(session.scalars(select(Document).where(Document.status.in_(status.split(",")))))
+    else:
+        docs = []
+    take, skipped = [], []
+    for d in docs:
+        if d.status == DocStatus.APPROVED:
+            skipped.append({"id": d.id, "reason": "approved quotes are not reprocessed in bulk"})
+        elif d.status in (DocStatus.RECEIVED, DocStatus.PROCESSING):
+            skipped.append({"id": d.id, "reason": "already being processed"})
+        else:
+            take.append(d)
+    return take, skipped
+
+
+def mark_for_reprocess(doc: Document) -> None:
+    doc.previous_status = doc.status
+    doc.status = DocStatus.RECEIVED
+
+
+# ---------- trial runs of a settings version ----------
+def dry_run(session: Session, doc_id: int, data: dict) -> dict:
+    """Extract a quote with the given settings without saving anything, and compare with what it says now."""
+    doc = session.get(Document, doc_id)
+    if doc is None:
+        return {"document_id": doc_id, "error": "document not found"}
+    r = last_rejection(doc)
+    row = {"document_id": doc.id, "name": describe(doc), "status_before": doc.status,
+           "rejection_reason": r.reason if r and doc.status == DocStatus.REJECTED else None,
+           "passed": False, "score": None, "issues": [], "changes": [], "cost_usd": 0.0, "error": None}
+    if doc.children:
+        return row | {"error": "merged PDF: test its quotes instead"}
+    if problem := unreadable_reason(doc):
+        return row | {"error": problem}
+    try:
+        with tuning.use(data):
+            ctx = analyze(Path(doc.storage_path), doc.mime_type, doc.filename, ocr_cache=doc.page_texts,
+                          cache_is_azure=doc.text_source == "azure")
+            subject = doc.email.subject if doc.email else ""
+            ident = identify(ctx.text, doc.filename, subject or "")
+            cx = complexity_mod.classify(ctx)
+            hint = ident.doc_type if ident.doc_type in FINANCIAL_TYPES else None
+            ctx.cache["dealers"] = known_dealers(session)
+            outcome = Orchestrator().run(ctx, cx.level, hint)
+            row["cost_usd"] = outcome.total_cost
+            if outcome.best and outcome.best.result:
+                after = outcome.best.result.document
+                apply_dealer_costs(after, cost_lookup(session))
+                row["passed"] = outcome.accepted
+                row["score"] = outcome.best.score
+                row["issues"] = outcome.best.validation.messages()[:4] if outcome.best.validation else []
+                row["changes"] = compare.changes(doc.record.data if doc.record else None, after.model_dump(mode="json"))
+            else:
+                row["error"] = "no engine produced a result"
+    except Exception as exc:  # noqa: BLE001 - one bad quote shouldn't stop the trial
+        log.exception("trial run failed for %s", doc_id)
+        row["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        session.rollback()  # nothing from a trial is kept
+    return row
+
+
+def trial_candidates(session: Session, reason: str | None, limit: int) -> list[int]:
+    """The most recently rejected quotes (optionally with one reason) to try a settings version on."""
+    rows = [r for r in rejected_rows(session, reason=reason)]
+    ids = []
+    for r in rows:
+        d = session.get(Document, r["id"])
+        if d and not d.children:
+            ids.append(d.id)
+        if len(ids) >= limit:
+            break
+    return ids
+
+
+def run_settings_test(test_id: int) -> None:
+    """Background job: run a trial for every quote in a SettingsTest, saving results as they come in."""
+    from app.db import SessionLocal
+    from app.models import SettingsTest
+
+    with SessionLocal() as session:
+        test = session.get(SettingsTest, test_id)
+        if test is None:
+            return
+        try:
+            data = settings_store.get(session, test.version).data
+            test.status = "running"
+            session.commit()
+            for doc_id in list(test.document_ids or []):
+                result = dry_run(session, doc_id, data)
+                test = session.get(SettingsTest, test_id)
+                test.results = [*(test.results or []), result]
+                session.commit()
+            test.status = "done"
+        except Exception as exc:  # noqa: BLE001
+            log.exception("settings test %s failed", test_id)
+            session.rollback()
+            test = session.get(SettingsTest, test_id)
+            test.status, test.error = "failed", f"{type(exc).__name__}: {exc}"
+        test.finished_at = datetime.now(timezone.utc)
+        session.commit()

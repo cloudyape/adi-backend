@@ -63,6 +63,11 @@ class Document(Base):
     error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+    # Which settings version extracted it, and what the extraction before the last reprocess said (before/after view)
+    settings_version: Mapped[int | None] = mapped_column(Integer)
+    previous_data: Mapped[dict | None] = mapped_column(JSONType)
+    previous_settings_version: Mapped[int | None] = mapped_column(Integer)
+    previous_status: Mapped[str | None] = mapped_column(String(32))
 
     email: Mapped[Email | None] = relationship(back_populates="documents")
     parent: Mapped[Document | None] = relationship(back_populates="children", remote_side="Document.id")
@@ -181,10 +186,44 @@ class ReviewAction(Base):
     action: Mapped[str] = mapped_column(String(32))  # approve | reject | correct | reprocess
     reviewer: Mapped[str | None] = mapped_column(String(320))
     comment: Mapped[str | None] = mapped_column(Text)
+    reason: Mapped[str | None] = mapped_column(String(128), index=True)  # rejection reason picked from the settings list
     changes: Mapped[dict | None] = mapped_column(JSONType)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     document: Mapped[Document] = relationship(back_populates="reviews")
+
+
+class SettingsVersion(Base):
+    """One saved version of the editable extraction settings (app.tuning). Versions are never edited: a change
+    is a new version, and a revert makes a copy of the old one. Exactly one version is active."""
+
+    __tablename__ = "settings_versions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, unique=True, index=True)
+    data: Mapped[dict] = mapped_column(JSONType)
+    note: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[str | None] = mapped_column(String(320))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    based_on: Mapped[int | None] = mapped_column(Integer)  # version it was edited from / reverted to
+    active: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class SettingsTest(Base):
+    """A trial run of a settings version on sample quotes, without saving anything to those quotes."""
+
+    __tablename__ = "settings_tests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, index=True)
+    status: Mapped[str] = mapped_column(String(16), default="queued")  # queued | running | done | failed
+    document_ids: Mapped[list] = mapped_column(JSONType, default=list)
+    results: Mapped[list] = mapped_column(JSONType, default=list)
+    created_by: Mapped[str | None] = mapped_column(String(320))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str | None] = mapped_column(Text)
 
 
 class KeyValue(Base):

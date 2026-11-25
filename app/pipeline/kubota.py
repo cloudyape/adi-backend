@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import re
 
+from app import tuning
+
 # Whole-machine model numbers. Attachments/options use other codes (K7875A, DCU6770, S6606, AP-...).
 MACHINE_MODEL = re.compile(
     r"\b(SVL|SSV|SCL|KX|U|R|MX|M|LX|L|BX|B|RTV)-?(\d{2,4})([A-Z0-9]*)((?:-\d[A-Z0-9]*)?)\b"
@@ -16,14 +18,18 @@ SERIES_BY_PREFIX = {
     "SVL": "S Series", "SSV": "S Series", "KX": "K Series", "U": "U Series",
     "B": "B Series", "BX": "BX Series", "L": "L Series", "LX": "LX Series", "MX": "MX Series",  # not M: M62 is a TLB
 }
+tuning.register_mapping("series_by_prefix", "Series names", "Model prefix -> series name written on the quote line (SVL -> S Series). "
+                        "A series printed on the document always wins.", SERIES_BY_PREFIX)
 # The series codes the CE team reports with (KTC CE Quotes): track loaders S, compact track loaders SC,
 # excavators (KX, K008, U-series) K, wheel loaders R, skid steers SL.
 KTC_SERIES_BY_PREFIX = {"SVL": "S", "SCL": "SC", "KX": "K", "K": "K", "U": "K", "R": "R", "SSV": "SL"}
+tuning.register_mapping("ktc_series_by_prefix", "KTC series codes", "Model prefix -> the CE team's series code in the KTC export "
+                        "(SVL -> S). Also decides which model codes count as machines.", KTC_SERIES_BY_PREFIX)
 
 
 def ktc_series(model: str | None) -> str | None:
     m = re.match(r"[A-Z]+", normalize(model or "").upper())
-    return KTC_SERIES_BY_PREFIX.get(m.group(0)) if m else None
+    return tuning.mapping("ktc_series_by_prefix").get(m.group(0)) if m else None
 
 
 WARRANTY_CODE = re.compile(r"\d\s*-?\s*YR|\bEW\b|WARR|PROTECT|ORANGE|\bPLAN\b|EXT", re.I)
@@ -105,7 +111,7 @@ def series_for(model: str | None, printed: dict[str, str] | None = None) -> str 
         if model.startswith(printed_model) or printed_model.startswith(model):
             return series
     m = MACHINE_MODEL.match(model)
-    return SERIES_BY_PREFIX.get(m.group(1)) if m else None
+    return tuning.mapping("series_by_prefix").get(m.group(1)) if m else None
 
 
 # Attachment / option part codes: Land Pride AP-..., Kubota K7875A, DCU6770, S6606 ...

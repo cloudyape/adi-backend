@@ -25,6 +25,10 @@ def init_db() -> None:
 
     Base.metadata.create_all(engine)
     add_missing_columns()
+    from app import settings_store
+
+    with SessionLocal() as session:
+        settings_store.ensure_seeded(session)
 
 
 def add_missing_columns() -> list[str]:

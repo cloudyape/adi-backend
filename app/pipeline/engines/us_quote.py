@@ -15,6 +15,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from app import tuning
 from app.pipeline.kubota import machine_models, normalize as normalize_dashes, starts_with_attachment_code
 from app.pipeline.normalize import parse_amount
 from app.schemas import LineItem, OptionItem
@@ -26,12 +27,20 @@ MONEY = re.compile(r"\(?-?\$\s?\(?-?\s?(\d(?:[\d,]|\s(?=[\d,]))*(?:\.\d{2})?)\)?
 PLAIN_TRAILING = re.compile(r"(?<![\d.,/])(\d{1,3}(?:,\d{3})+|\d{3,})\.(\d{2})\s*$")
 QTY_BEFORE_MONEY = re.compile(r"(?<![\d$.,])(\d{1,3})(?:\.\d{1,4})?\s+(?:[YN]\s+)?\(?\$")
 
-FEE = re.compile(r"\b(doc(?:ument(?:ation)?)?\.?\s*fee|doc/setup|title\s*(?:fee|tax)?|ucc\b|cit\b|processing\s+fee|temp\s+tag|"
-                 r"filing\s+fee|setup\s+fee|delivery(?:\s+charge)?|freight|registration|admin(?:istrative)?\s+fee|credit\s+card\s+fee|[a-z]+\s+fee)", re.I)
-TRADE = re.compile(r"(?<!/)\b(trade[\s-]?in(?!\s+totals?:\s*\$0)|trade\s+(?:allowance|offer|value)|net\s+trade|less\s+lien)\b|^\s*used\b", re.I)
+FEE = tuning.pattern(
+    "fee", "Fee labels", "Lines that are fees added to the price (doc fee, freight, title...). Read by the rules engine.",
+    r"\b(", [r"doc(?:ument(?:ation)?)?\.?\s*fee", r"doc/setup", r"title\s*(?:fee|tax)?", r"ucc\b", r"cit\b", r"processing\s+fee",
+             r"temp\s+tag", r"filing\s+fee", r"setup\s+fee", r"delivery(?:\s+charge)?", r"freight", r"registration",
+             r"admin(?:istrative)?\s+fee", r"credit\s+card\s+fee", r"[a-z]+\s+fee"], ")", re.I)
+TRADE = tuning.pattern(
+    "trade_in", "Trade-in labels", "Lines that are a trade-in allowance or payoff. Read by the rules engine.",
+    r"(?<!/)\b(", [r"trade[\s-]?in(?!\s+totals?:\s*\$0)", r"trade\s+(?:allowance|offer|value)", r"net\s+trade", r"less\s+lien"],
+    r")\b|^\s*used\b", re.I)
 # "Discount Subtotal" / "Customer Discount Price" are column and summary labels, not a deduction
-INCENTIVE = re.compile(r"\b(total\s*adjustments?|incentive|rebate|(?:[a-z]+\s+)?discount\b(?!\s*(?:net|sub[\s-]*total|price|total|pricing))|"
-                       r"manufacturer\s+credit|mfg\s+credit)", re.I)
+INCENTIVE = tuning.pattern(
+    "discount", "Discount and rebate labels", "Lines that reduce the price (discount, rebate, incentive). Read by the rules engine.",
+    r"\b(", [r"total\s*adjustments?", r"incentive", r"rebate", r"(?:[a-z]+\s+)?discount\b(?!\s*(?:net|sub[\s-]*total|price|total|pricing))",
+             r"manufacturer\s+credit", r"mfg\s+credit"], ")", re.I)
 FINANCE = re.compile(r"\b(months?|apr|rate|payment|financ|down\s+payment|deposit|money\s+down|term|insurance|ktac|blended|monthly)\b|%,", re.I)
 TOTALISH = re.compile(r"(sub[\s-]?total|total|amount\s*due|net\s*due|balance\s*due|\btax|summary\s*of\s*charges)", re.I)
 SECTION_END = re.compile(r"^\s*(cash\s*details|purchase\s*options|quote\s*summary|finance\s*pricing|summary\s*of\s*charges|"
@@ -447,8 +456,10 @@ def dealer_name(lines: list[str], filename: str = "") -> str | None:
 
 
 # ---------- customer ----------
-CUSTOMER_LABEL = re.compile(r"\b(?:customer\s*name|customer|sold\s*to|bill(?:ed)?\s*to|purchaser(?:'s)?\s*name|purchaser|buyer)"
-                            r"\s*[:#]\s*", re.I)
+CUSTOMER_LABEL = tuning.pattern(
+    "customer_label", "Customer labels", "Labels printed before the customer's name (Customer:, Sold To:). Read by the rules engine.",
+    r"\b(?:", [r"customer\s*name", r"customer", r"sold\s*to", r"bill(?:ed)?\s*to", r"purchaser(?:'s)?\s*name", r"purchaser", r"buyer"],
+    r")\s*[:#]\s*", re.I)
 NEXT_LABEL = re.compile(r"\s{2,}|\b(?:contact|date|phone|cell|email|e-mail|quote|salesperson|salesman|address|acct|account|"
                         r"po\s*#|cust(?:omer)?\s*(?:#|no)|ship\s*to|deliver)\b\s*[:#]?", re.I)
 

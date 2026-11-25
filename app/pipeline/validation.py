@@ -10,7 +10,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from datetime import date, timedelta
 
-from app.config import get_settings
+from app import tuning
 from app.pipeline.derive import line_basis
 from app.pipeline.normalize import GSTIN_RE, gstin_checksum_ok, is_iso_date
 from app.schemas import FINANCIAL_TYPES, DocType, ExtractedDocument
@@ -44,8 +44,11 @@ class ValidationReport:
         return {"score": self.score, "passed": self.passed, "checks_run": self.checks_run, "issues": [asdict(i) for i in self.issues]}
 
 
-TOTALS_LABEL = re.compile(r"^(sales\s+)?(price\s+)?(sub\s*-?\s*total|total|grand\s+total|sales\s+(price\s+)?total|sales\s+tax|"
-                          r"tax|balance(\s+due)?|amount\s+due|selling\s+price\s+net|trade\s+(payoff|allowance))\b.*$", re.I)
+TOTALS_LABEL = tuning.pattern(
+    "totals_label", "Total labels", "Labels of total and tax rows. A line item that reads like one of these is flagged as a totals row.",
+    r"^(sales\s+)?(price\s+)?(",
+    [r"sub\s*-?\s*total", r"total", r"grand\s+total", r"sales\s+(price\s+)?total", r"sales\s+tax", r"tax", r"balance(\s+due)?",
+     r"amount\s+due", r"selling\s+price\s+net", r"trade\s+(payoff|allowance)"], r")\b.*$", re.I)
 
 
 def _close(a: float, b: float, tol: float) -> bool:
@@ -66,7 +69,7 @@ def _check_margin(check, where: str, amount: float | None, percent: float | None
 
 def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
              extra: list[tuple[str, str, str, str]] | None = None) -> ValidationReport:
-    tol = get_settings().amount_tolerance
+    tol = tuning.number("amount_tolerance")
     issues: list[Issue] = []
     checks = 0
 
@@ -199,5 +202,5 @@ def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
     validation_score = max(0.0, 1.0 - penalty)
     score = round(0.8 * validation_score + 0.2 * engine_confidence, 3)
     # Auto-accept only clean results: any critical or error issue means escalate (or human review).
-    passed = not any(i.severity in ("critical", "error") for i in issues) and score >= get_settings().accept_confidence
+    passed = not any(i.severity in ("critical", "error") for i in issues) and score >= tuning.number("accept_confidence")
     return ValidationReport(score=score, passed=passed, issues=issues, checks_run=checks)
