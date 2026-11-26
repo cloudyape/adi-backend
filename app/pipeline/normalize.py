@@ -1,26 +1,12 @@
-"""Shared value normalizers: amounts, dates, GSTIN."""
+"""Shared value normalizers: amounts and dates."""
 from __future__ import annotations
 
 import re
 from datetime import date, datetime
 
-GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b")
-_GSTIN_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 AMOUNT_RE = re.compile(r"(?<![\w.])-?(?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?(?![\w])")
 
 _MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
-
-
-def gstin_checksum_ok(gstin: str) -> bool:
-    """Validate the GSTIN check character (mod-36 Luhn variant used by GSTN)."""
-    gstin = gstin.strip().upper()
-    if len(gstin) != 15 or not GSTIN_RE.fullmatch(gstin):
-        return False
-    total = 0
-    for i, ch in enumerate(gstin[:14]):
-        val = _GSTIN_CHARS.index(ch) * (2 if i % 2 else 1)
-        total += val // 36 + val % 36
-    return _GSTIN_CHARS[(36 - total % 36) % 36] == gstin[14]
 
 
 def parse_amount(raw: str | float | int | None) -> float | None:
@@ -50,7 +36,7 @@ def amounts_in(line: str) -> list[float]:
 
 
 def parse_date(raw: str | None, dayfirst: bool = True) -> str | None:
-    """Return ISO YYYY-MM-DD or None. Defaults to day-first (India/UK)."""
+    """Return ISO YYYY-MM-DD or None. Callers say whether the document writes the day first."""
     if not raw:
         return None
     s = raw.strip().replace(",", " ").replace(".", "/")

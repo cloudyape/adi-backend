@@ -26,23 +26,22 @@ def test_ruling_lines_removed_but_text_kept():
 
 
 def test_clean_ocr_text():
-    assert clean_ocr_text("GSTIN: 27AAPFU0939F 1ZV") == "GSTIN: 27AAPFU0939F1ZV"
-    assert clean_ocr_text("2 | Whiteboard 6x4 ft 9610 4 3,250.00 | 13,000.00") == "2 Whiteboard 6x4 ft 9610 4 3,250.00 13,000.00"
+    assert clean_ocr_text("2 | Whiteboard 6x4 ft 4 3,250.00 | 13,000.00") == "2 Whiteboard 6x4 ft 4 3,250.00 13,000.00"
+    assert clean_ocr_text("Phone: ___ 614   555") == "Phone: 614 555"
 
 
-OCR_TEXT = """Sharma Industrial Supplies Pvt Ltd TAX INVOICE
-Plot 14, MIDC Bhosari, Pune 411026 invoice No. SIS/2025-26/0142
-GSTIN: 27AAPFU0939F 1ZV Invoice Date: 14/08/2025
+OCR_TEXT = """Ridge Industrial Supply Inc INVOICE
+1450 Commerce Drive, Columbus, Ohio invoice No. RIS-2025-0142
+Phone: (614) 555-0142 Invoice Date: 08/14/2025
 Bill To:
-Tutorlabs Learning Solutions LLP
-GSTIN: 29AABCT1332L1ZA
-# | Description HSN Qty _ Rate | Amount
-1 Steel Office Chair - Ergonomic 9401 10 4,500.00 | 45,000.00
-2 | Whiteboard 6x4 ft 9610 4 {rate} | 13,000.00
-3 | Installation Charges | 9987 1 2,000.00 | 2,000.00
+Sample Farms LLC
+# | Description Qty _ Rate | Amount
+1 Steel Office Chair - Ergonomic 10 4,500.00 | 45,000.00
+2 | Whiteboard 6x4 ft 4 {rate} | 13,000.00
+3 | Installation Charges | 1 2,000.00 | 2,000.00
 Sub Total 60,000.00
-IGST @ 18% 10,800.00
-Grand Total 70,800.00"""
+Sales Tax @ 7.5% 4,500.00
+Grand Total 64,500.00"""
 
 
 def _ctx(text):
@@ -52,8 +51,7 @@ def _ctx(text):
 def test_rules_on_ocr_text_extracts_table():
     d = RulesEngine().extract(_ctx(OCR_TEXT.format(rate="3,250.00")), DocType.INVOICE).document
     assert [li.amount for li in d.line_items] == [45000, 13000, 2000]
-    assert [li.hsn_sac for li in d.line_items] == ["9401", "9610", "9987"]
-    assert d.vendor.gstin == "27AAPFU0939F1ZV" and d.total == 70800
+    assert d.vendor.name == "Ridge Industrial Supply Inc" and d.total == 64500
     assert validate(d, 0.9).passed
 
 
@@ -76,6 +74,6 @@ def test_deskew_recovers_small_rotation():
 
 def test_rows_tolerate_drift_across_line():
     # a slightly tilted line: y drifts 14px from left to right; the next line is 45px below
-    data = {"text": ["Industrial", "Pvt", "Ltd", "TAX", "INVOICE", "Sharma", "Next", "line"],
+    data = {"text": ["Industrial", "Supply", "Inc", "SALES", "INVOICE", "Ridge", "Next", "line"],
             "top": [104, 106, 108, 114, 116, 100, 150, 152], "left": [260, 420, 500, 900, 980, 100, 100, 200], "height": [24] * 8}
-    assert _rows_from_words(data).splitlines() == ["Sharma Industrial Pvt Ltd TAX INVOICE", "Next line"]
+    assert _rows_from_words(data).splitlines() == ["Ridge Industrial Supply Inc SALES INVOICE", "Next line"]

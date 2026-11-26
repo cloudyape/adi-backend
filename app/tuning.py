@@ -371,7 +371,7 @@ def upgrade(data: dict) -> dict:
     if not data:
         return data
     _ensure_registered()
-    data = _fill_missing(data)
+    data = _fill_missing(_drop_india(data))
     if data.get("format", 1) >= FORMAT:
         return follow_builtin(data)
     full = (data.get("texts") or {}).get("llm_prompt") or ""
@@ -419,10 +419,34 @@ def follow_builtin(data: dict) -> dict:
         forms = []
         for f in data["validations"].get("formulas") or []:
             k = f.get("key")
-            if k in now["formulas"] and (f.get("formula") or "").strip() == (base["formulas"].get(k) or "").strip():
+            unedited = k in base["formulas"] and (f.get("formula") or "").strip() == (base["formulas"].get(k) or "").strip()
+            if unedited and k not in now["formulas"]:
+                continue  # a built-in check the code no longer has
+            if unedited:
                 f = {**f, "formula": now["formulas"][k]}
             forms.append(f)
         out["validations"] = {**data["validations"], "formulas": forms}
+    return out
+
+
+# Label words saved before the app became US-only (Indian GST / HSN): taken out of every saved version
+_INDIA_FRAGMENTS = {"tax_label": {r"total\s+gst": r"sales\s+tax"}}
+_INDIA_WORDS = {"tax_rate": {"gst %", "gst%", "gst rate"}}
+
+
+def _drop_india(data: dict) -> dict:
+    pats, cols = data.get("patterns") or {}, data.get("columns") or {}
+    stale = any(f in (pats.get(k) or []) for k, m in _INDIA_FRAGMENTS.items() for f in m) or "hsn_sac" in cols or \
+        any(w in (cols.get(k) or []) for k, ws in _INDIA_WORDS.items() for w in ws)
+    if not stale:
+        return data
+    out = dict(data)
+    out["patterns"] = dict(pats)
+    for k, m in _INDIA_FRAGMENTS.items():
+        if k in pats:
+            out["patterns"][k] = list(dict.fromkeys(m.get(f, f) for f in pats[k]))
+    if cols:
+        out["columns"] = {k: [w for w in v if w not in _INDIA_WORDS.get(k, ())] for k, v in cols.items() if k != "hsn_sac"}
     return out
 
 
@@ -554,15 +578,16 @@ def clean(data: dict) -> dict:
         out["thresholds"][k] = v
     reasons = [r.strip() for r in data.get("rejection_reasons") or [] if isinstance(r, str) and r.strip()]
     out["rejection_reasons"] = list(dict.fromkeys(reasons)) or list(DEFAULT_REJECTION_REASONS)
-    out["validations"] = _clean_validations(data.get("validations") or base["validations"], problems)
+    out["validations"] = _clean_validations(data.get("validations") or base["validations"], problems,
+                                           out["custom_fields"])
     if problems:
         raise ValueError("; ".join(problems))
     out["builtin"] = builtin()  # the built-in rules this version was saved against (see follow_builtin)
     return out
 
 
-def _clean_validations(v: dict, problems: list[str]) -> dict:
-    from app.pipeline.formulas import parse_any
+def _clean_validations(v: dict, problems: list[str], custom: list[dict] = ()) -> dict:
+    from app.pipeline.formulas import custom_names, parse_any
 
     checks = {}
     for k, c in CHECKS.items():
@@ -579,7 +604,7 @@ def _clean_validations(v: dict, problems: list[str]) -> dict:
             problems.append(f"Check '{text}' needs a name")
             continue
         try:
-            parse_any(text)
+            parse_any(text, custom_names(list(custom)))
         except ValueError as exc:
             problems.append(f"Check '{label}': {exc}")
         key = _slug(f.get("key") or label)

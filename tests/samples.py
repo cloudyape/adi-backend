@@ -11,10 +11,6 @@ from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 from reportlab.platypus import Table, TableStyle
 
-VENDOR_GSTIN = "27AAPFU0939F1ZV"  # valid checksum
-BUYER_GSTIN = "29AABCT1332L1ZA"  # valid checksum (different state -> IGST)
-
-
 def _table(c: canvas.Canvas, data: list[list[str]], x: float, y: float, widths: list[float]) -> float:
     t = Table(data, colWidths=widths)
     t.setStyle(TableStyle([
@@ -32,34 +28,34 @@ def invoice_pdf() -> bytes:
     w, h = A4
     y = h - 20 * mm
     c.setFont("Helvetica-Bold", 14)
-    c.drawString(20 * mm, y, "Sharma Industrial Supplies Pvt Ltd")
+    c.drawString(20 * mm, y, "Ridge Industrial Supply Inc")
     c.setFont("Helvetica", 9)
-    for line in ["Plot 14, MIDC Bhosari, Pune 411026", f"GSTIN: {VENDOR_GSTIN}", "Email: accounts@sharmasupplies.in"]:
+    for line in ["1450 Commerce Drive, Columbus, Ohio", "Phone: (614) 555-0142", "Email: accounts@ridgesupply.example"]:
         y -= 12
         c.drawString(20 * mm, y, line)
     c.setFont("Helvetica-Bold", 13)
-    c.drawRightString(w - 20 * mm, h - 20 * mm, "TAX INVOICE")
+    c.drawRightString(w - 20 * mm, h - 20 * mm, "INVOICE")
     c.setFont("Helvetica", 9)
-    c.drawRightString(w - 20 * mm, h - 20 * mm - 14, "Invoice No: SIS/2025-26/0142")
-    c.drawRightString(w - 20 * mm, h - 20 * mm - 26, "Invoice Date: 14/08/2025")
-    c.drawRightString(w - 20 * mm, h - 20 * mm - 38, "Due Date: 13/09/2025")
+    c.drawRightString(w - 20 * mm, h - 20 * mm - 14, "Invoice No: RIS-2025-0142")
+    c.drawRightString(w - 20 * mm, h - 20 * mm - 26, "Invoice Date: 08/14/2025")
+    c.drawRightString(w - 20 * mm, h - 20 * mm - 38, "Due Date: 09/13/2025")
     y -= 24
     c.setFont("Helvetica-Bold", 9)
     c.drawString(20 * mm, y, "Bill To:")
     c.setFont("Helvetica", 9)
-    for line in ["Tutorlabs Learning Solutions LLP", "45 Residency Road, Bengaluru 560025", f"GSTIN: {BUYER_GSTIN}"]:
+    for line in ["Sample Farms LLC", "45 Main Street, Dayton, Ohio"]:
         y -= 12
         c.drawString(20 * mm, y, line)
     y -= 20
     rows = [
-        ["#", "Description", "HSN", "Qty", "Rate", "Amount"],
-        ["1", "Steel Office Chair - Ergonomic", "9401", "10", "4,500.00", "45,000.00"],
-        ["2", "Whiteboard 6x4 ft", "9610", "4", "3,250.00", "13,000.00"],
-        ["3", "Installation Charges", "9987", "1", "2,000.00", "2,000.00"],
+        ["#", "Description", "Qty", "Rate", "Amount"],
+        ["1", "Steel Office Chair - Ergonomic", "10", "4,500.00", "45,000.00"],
+        ["2", "Whiteboard 6x4 ft", "4", "3,250.00", "13,000.00"],
+        ["3", "Installation Charges", "1", "2,000.00", "2,000.00"],
     ]
-    y = _table(c, rows, 20 * mm, y, [10 * mm, 75 * mm, 18 * mm, 15 * mm, 25 * mm, 27 * mm])
+    y = _table(c, rows, 20 * mm, y, [10 * mm, 85 * mm, 15 * mm, 30 * mm, 30 * mm])
     y -= 18
-    for label, val in [("Sub Total", "60,000.00"), ("IGST @ 18%", "10,800.00"), ("Grand Total", "70,800.00")]:
+    for label, val in [("Sub Total", "60,000.00"), ("Sales Tax @ 7.5%", "4,500.00"), ("Grand Total", "64,500.00")]:
         c.setFont("Helvetica-Bold" if label == "Grand Total" else "Helvetica", 9)
         c.drawString(120 * mm, y, label)
         c.drawRightString(w - 20 * mm, y, val)
@@ -79,22 +75,22 @@ def quotation_pdf() -> bytes:
     c.setFont("Helvetica-Bold", 14)
     c.drawString(20 * mm, h - 20 * mm, "Brightline IT Services")
     c.setFont("Helvetica", 9)
-    c.drawString(20 * mm, h - 20 * mm - 12, f"GSTIN: {VENDOR_GSTIN}")
+    c.drawString(20 * mm, h - 20 * mm - 12, "200 Market Street, Austin, Texas")
     c.setFont("Helvetica-Bold", 13)
     c.drawRightString(w - 20 * mm, h - 20 * mm, "QUOTATION")
     c.setFont("Helvetica", 9)
     c.drawRightString(w - 20 * mm, h - 20 * mm - 14, "Quotation No: BIT-Q-2291")
-    c.drawRightString(w - 20 * mm, h - 20 * mm - 26, "Date: 02/09/2025")
-    c.drawRightString(w - 20 * mm, h - 20 * mm - 38, "Valid Until: 02/10/2025")
-    c.drawString(20 * mm, h - 50 * mm, "To: Tutorlabs Learning Solutions LLP")
+    c.drawRightString(w - 20 * mm, h - 20 * mm - 26, "Date: 09/02/2025")
+    c.drawRightString(w - 20 * mm, h - 20 * mm - 38, "Valid Until: 10/02/2025")
+    c.drawString(20 * mm, h - 50 * mm, "To: Sample Farms LLC")
     rows = [
         ["Item", "Qty", "Unit Price", "Amount"],
-        ["Laptop i7 16GB", "5", "62,000.00", "3,10,000.00"],
+        ["Laptop i7 16GB", "5", "62,000.00", "310,000.00"],
         ["Annual Support Plan", "5", "4,000.00", "20,000.00"],
     ]
     y = _table(c, rows, 20 * mm, h - 60 * mm, [80 * mm, 20 * mm, 35 * mm, 35 * mm])
     y -= 18
-    for label, val in [("Subtotal", "3,30,000.00"), ("CGST @ 9%", "29,700.00"), ("SGST @ 9%", "29,700.00"), ("Total Amount Payable", "3,89,400.00")]:
+    for label, val in [("Subtotal", "330,000.00"), ("Sales Tax @ 8.25%", "27,225.00"), ("Total Amount Payable", "357,225.00")]:
         c.drawString(110 * mm, y, label)
         c.drawRightString(w - 20 * mm, y, val)
         y -= 13
@@ -116,18 +112,18 @@ def dealer_quote_pdf(with_margin: bool = True) -> bytes:
     c.drawRightString(w - 20 * mm, y, "QUOTATION")
     c.setFont("Helvetica", 9)
     rows = [
-        ("Authorised Dealer, NH-48, Nashik 422010", "Quotation No: GVT-Q-0915"),
-        (f"GSTIN: {VENDOR_GSTIN}", "Date: 10/11/2026"),
-        ("", "Valid Until: 10/12/2026"),
+        ("Authorized Dealer, 48 Route 9, Hudson, New York", "Quotation No: GVT-Q-0915"),
+        ("Phone: (518) 555-0915", "Date: 11/10/2026"),
+        ("", "Valid Until: 12/10/2026"),
     ]
     for left, right in rows:
         y -= 13
         c.drawString(20 * mm, y, left)
         c.drawRightString(w - 20 * mm, y, right)
     y -= 22
-    c.drawString(20 * mm, y, "To: Tutorlabs Learning Solutions LLP")
+    c.drawString(20 * mm, y, "To: Sample Farms LLC")
     y -= 24
-    for label, val in [("Series:", "5E Series"), ("Model:", "5050E 4WD"), ("Base Price:", "8,50,000.00")]:
+    for label, val in [("Series:", "5E Series"), ("Model:", "5050E 4WD"), ("Base Price:", "85,000.00")]:
         c.setFont("Helvetica-Bold", 10)
         c.drawString(20 * mm, y, label)
         c.setFont("Helvetica", 10)
@@ -137,19 +133,19 @@ def dealer_quote_pdf(with_margin: bool = True) -> bytes:
     c.setFont("Helvetica-Bold", 10)
     c.drawString(20 * mm, y, "Optional Equipment:")
     c.setFont("Helvetica", 10)
-    for name, price in [("Front End Loader", "1,20,000.00"), ("Rotavator 7 ft", "65,000.00")]:
+    for name, price in [("Front End Loader", "12,000.00"), ("Rotary Tiller 7 ft", "6,500.00")]:
         y -= 14
         c.drawString(25 * mm, y, f"- {name}")
         c.drawRightString(w - 20 * mm, y, price)
     y -= 24
-    for label, val in [("Sub Total", "10,35,000.00"), ("CGST @ 6%", "62,100.00"), ("SGST @ 6%", "62,100.00"),
-                       ("Total Amount Payable", "11,59,200.00")]:
+    for label, val in [("Sub Total", "103,500.00"), ("Sales Tax @ 8%", "8,280.00"),
+                       ("Total Amount Payable", "111,780.00")]:
         c.drawString(110 * mm, y, label)
         c.drawRightString(w - 20 * mm, y, val)
         y -= 14
     y -= 10
     if with_margin:
-        c.drawString(20 * mm, y, "Dealer Margin: 51,750.00")
+        c.drawString(20 * mm, y, "Dealer Margin: 5,175.00")
         y -= 14
         c.drawString(20 * mm, y, "Margin %: 5.00")
     y -= 20
@@ -236,14 +232,14 @@ def merged_quotes_pdf() -> bytes:
     return buf.getvalue()
 
 
-INVOICE_EMAIL_HTML = f"""<html><body><p>Hi, please find the invoice details below.</p>
-<h3>Quick Prints &amp; Co</h3><p>GSTIN: {VENDOR_GSTIN}</p>
-<p>Tax Invoice No: QP-7781<br>Invoice Date: 05/09/2025</p>
-<p>Bill To: Tutorlabs Learning Solutions LLP</p>
+INVOICE_EMAIL_HTML = """<html><body><p>Hi, please find the invoice details below.</p>
+<h3>Quick Prints &amp; Co</h3><p>900 Elm Street, Dallas, Texas</p>
+<p>Invoice No: QP-7781<br>Invoice Date: 09/05/2025</p>
+<p>Bill To: Sample Farms LLC</p>
 <table><tr><th>Description</th><th>Qty</th><th>Rate</th><th>Amount</th></tr>
 <tr><td>Brochure printing A4</td><td>500</td><td>12.00</td><td>6,000.00</td></tr>
 <tr><td>Visiting cards</td><td>10</td><td>250.00</td><td>2,500.00</td></tr></table>
-<p>Sub Total: 8,500.00<br>IGST @ 18%: 1,530.00<br>Grand Total: Rs. 10,030.00</p>
+<p>Sub Total: 8,500.00<br>Sales Tax: 701.25<br>Grand Total: $9,201.25</p>
 <p>Payment terms: Due on receipt</p></body></html>"""
 
 

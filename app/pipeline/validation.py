@@ -1,8 +1,8 @@
 """Validation: does an extraction add up?
 
 Engines can be confidently wrong, so acceptance is decided by independent checks, not by the
-engine's self-reported confidence alone: completeness, formats, GSTIN checksums, line arithmetic,
-subtotal/tax/total reconciliation, and GST consistency.
+engine's self-reported confidence alone: completeness, formats, line arithmetic and subtotal/tax/total
+reconciliation. Every check is a setting (Settings → Checks).
 """
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from datetime import date, timedelta
 from app import tuning
 from app.pipeline import formulas
 from app.pipeline.derive import line_basis
-from app.pipeline.normalize import GSTIN_RE, gstin_checksum_ok, is_iso_date
+from app.pipeline.normalize import is_iso_date
 from app.schemas import FINANCIAL_TYPES, DocType, ExtractedDocument
 
 PENALTY = {"critical": 0.25, "error": 0.12, "warning": 0.04}
@@ -76,8 +76,6 @@ C("base_plus_options", "Machine: base price + options = unit price", "Quote line
 C("margin_range", "Margin % is between 0 and 100", "Margin", "error")
 C("margin_negative", "Margin amount isn't negative", "Margin", "error")
 C("margin_mismatch", "Margin amount matches margin %", "Margin", "warning")
-C("gstin", "GSTINs are valid and different", "India GST", "error")
-C("gst_consistency", "CGST/SGST/IGST are used consistently", "India GST", "warning")
 
 F = tuning.register_formula
 F("lines_vs_subtotal", "Quote lines add up to the subtotal",
@@ -86,7 +84,6 @@ F("lines_vs_subtotal", "Quote lines add up to the subtotal",
 F("total_mismatch", "Total adds up",
   "total = subtotal|line_sum + taxes + shipping + round_off + [fees] - [trade_in] - [discount_total] - [down_payment]",
   "critical", "Values in [ ] may or may not be counted in the printed total.")
-F("tax_components", "GST parts add up to the tax total", "tax_total = gst", "error")
 F("margin_exceeds_total", "Margin isn't larger than the total", "margin_amount <= total", "error")
 
 
@@ -159,15 +156,6 @@ def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
               "looks_like_spec", f"dealer name '{doc.vendor.name}' looks like equipment text", "dealer_name_shape")
         check(not re.search(r"(quoted\s+by|^\s*for\s*:|ship\s+to|bill\s+to|remit|^\s*page\b|^\s*www\.|@|prepared\s+by)", vn),
               "vendor.name", "looks_like_label", f"dealer name '{doc.vendor.name}' looks like a label, not a company", "dealer_name_shape")
-    for party in ("vendor", "buyer"):
-        g = getattr(doc, party).gstin
-        if g:
-            g = g.replace(" ", "").upper()
-            check(bool(GSTIN_RE.fullmatch(g)), f"{party}.gstin", "bad_format", f"'{g}' is not a GSTIN", "gstin")
-            if GSTIN_RE.fullmatch(g):
-                check(gstin_checksum_ok(g), f"{party}.gstin", "bad_checksum", f"'{g}' fails GSTIN checksum (likely misread)", "gstin")
-    if doc.vendor.gstin and doc.buyer.gstin:
-        check(doc.vendor.gstin != doc.buyer.gstin, "buyer.gstin", "same_as_vendor", "buyer GSTIN equals vendor GSTIN", "gstin")
     for name in ("total", "subtotal", "tax_total"):
         v = getattr(doc, name)
         if v is not None:
@@ -193,12 +181,13 @@ def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
             bad_lines += 0 if ok else 1
 
     # ---- formula checks (settings page) ----
-    vals = formulas.values(doc)
+    custom = formulas.custom_names(tuning.custom_fields())
+    vals = formulas.values(doc, custom)
     for f in tuning.formula_checks():
         if not f.get("enabled", True):
             continue
         try:
-            parsed = formulas.parse_any(f["formula"])
+            parsed = formulas.parse_any(f["formula"], custom)
         except ValueError:
             continue  # saving refuses a bad formula; an old one that no longer parses is skipped
         ran, ok, msg = formulas.evaluate_any(parsed, vals, tol)
@@ -217,16 +206,6 @@ def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
     line_bases = [line_basis(li) for li in doc.line_items]
     quote_bases = [b for b in (sum(line_bases) if line_bases and all(line_bases) else None, doc.subtotal, doc.total) if b]
     _check_margin(check, "quote", doc.margin_amount, doc.margin_percent, quote_bases, tol)
-
-    # ---- GST consistency ----
-    if doc.cgst is not None or doc.sgst is not None:
-        check(doc.cgst is not None and doc.sgst is not None and _close(doc.cgst, doc.sgst, tol), "sgst", "cgst_sgst", "CGST and SGST should be equal", "gst_consistency")
-        check(not doc.igst, "igst", "mixed_gst", "both IGST and CGST/SGST charged", "gst_consistency")
-    vg, bg = doc.vendor.gstin, doc.buyer.gstin
-    if vg and bg and len(vg) >= 2 and len(bg) >= 2 and (doc.cgst or doc.sgst or doc.igst):
-        same_state = vg[:2] == bg[:2]
-        check(bool(doc.cgst or doc.sgst) == same_state, "igst", "place_of_supply",
-              "intra-state supply should use CGST+SGST; inter-state should use IGST", "gst_consistency")
 
     for f in tuning.custom_fields():  # custom fields marked required on the settings page
         if not f.get("required"):

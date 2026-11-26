@@ -9,27 +9,25 @@ from app.pipeline.engines.azure_di import AzureHighResFallback, AzureInvoiceEngi
 from app.pipeline.preprocess import analyze
 from app.pipeline.validation import validate
 from app.schemas import DocType, ExtractedDocument, Party
-from tests.samples import BUYER_GSTIN, VENDOR_GSTIN
 
-READ_CONTENT = f"""Sharma Industrial Supplies Pvt Ltd
-GSTIN: {VENDOR_GSTIN}
-TAX INVOICE
-Invoice No: SIS/2025-26/0142
-Invoice Date: 14/08/2025
+READ_CONTENT = """Ridge Industrial Supply Inc
+1450 Commerce Drive, Columbus, Ohio
+INVOICE
+Invoice No: RIS-2025-0142
+Invoice Date: 08/14/2025
 Bill To:
-Tutorlabs Learning Solutions LLP
-GSTIN: {BUYER_GSTIN}
-1 Steel Office Chair 9401 10 4,500.00 45,000.00
-2 Whiteboard 6x4 ft 9610 4 3,250.00 13,000.00
-3 Installation Charges 9987 1 2,000.00 2,000.00
+Sample Farms LLC
+1 Steel Office Chair 10 4,500.00 45,000.00
+2 Whiteboard 6x4 ft 4 3,250.00 13,000.00
+3 Installation Charges 1 2,000.00 2,000.00
 Sub Total 60,000.00
-IGST @ 18% 10,800.00
-Grand Total 70,800.00
+Sales Tax @ 7.5% 4,500.00
+Grand Total 64,500.00
 Payment Terms: Net 30 days"""
 
 
 def cur(v):
-    return {"type": "currency", "valueCurrency": {"amount": v, "currencyCode": "INR"}, "content": str(v)}
+    return {"type": "currency", "valueCurrency": {"amount": v, "currencyCode": "USD"}, "content": str(v)}
 
 
 def s(v):
@@ -37,16 +35,16 @@ def s(v):
 
 
 INVOICE_FIELDS = {
-    "VendorName": s("Sharma Industrial Supplies Pvt Ltd"), "VendorTaxId": s(VENDOR_GSTIN[:-1] + "." + VENDOR_GSTIN[-1]),
-    "CustomerName": s("Tutorlabs Learning Solutions LLP"),  # no CustomerTaxId: must come from rules merge
-    "InvoiceId": s("SIS/2025-26/0142"), "InvoiceDate": {"type": "date", "valueDate": "2025-08-14"},
+    "VendorName": s("Ridge Industrial Supply Inc"),
+    "CustomerName": s("Sample Farms LLC"),
+    "InvoiceId": s("RIS-2025-0142"), "InvoiceDate": {"type": "date", "valueDate": "2025-08-14"},
     "DueDate": {"type": "date", "valueDate": "2025-09-13"},
-    "SubTotal": cur(60000), "TotalTax": cur(10800), "InvoiceTotal": cur(70800), "PaymentTerm": s("Net 30 days"),
+    "SubTotal": cur(60000), "TotalTax": cur(4500), "InvoiceTotal": cur(64500),  # no PaymentTerm: from rules merge
     "Items": {"type": "array", "valueArray": [
         {"type": "object", "valueObject": {"Description": s("Steel Office Chair"), "Quantity": {"type": "number", "valueNumber": 10},
-                                           "UnitPrice": cur(4500), "Amount": cur(45000), "ProductCode": s("9401")}},
+                                           "UnitPrice": cur(4500), "Amount": cur(45000)}},
         {"type": "object", "valueObject": {"Description": s("Whiteboard 6x4 ft"), "Quantity": {"type": "number", "valueNumber": 4},
-                                           "UnitPrice": cur(3250), "Amount": cur(13000), "TaxRate": s("18 %")}},
+                                           "UnitPrice": cur(3250), "Amount": cur(13000), "TaxRate": s("7.5 %")}},
         {"type": "object", "valueObject": {"Description": s("Installation Charges"), "Quantity": {"type": "number", "valueNumber": 1},
                                            "UnitPrice": cur(2000), "Amount": cur(2000)}},
     ]},
@@ -91,20 +89,20 @@ def test_read_engine_runs_rules_over_azure_ocr(azure, monkeypatch):
     monkeypatch.setattr(mod.AzureClient, "__init__", _patched_init(mod.AzureClient.__init__))
     r = AzureReadRulesEngine(transport).extract(ctx, DocType.INVOICE)
     assert "prebuilt-read:analyze" in str(fake.calls[0].url) and "features" not in str(fake.calls[0].url)
-    assert r.document.total == 70800 and r.document.vendor.gstin == VENDOR_GSTIN
+    assert r.document.total == 64500 and r.document.vendor.name == "Ridge Industrial Supply Inc"
     assert len(r.document.line_items) == 3 and r.cost_usd == get_settings().azure_di_read_cost_per_page
     assert validate(r.document, r.engine_confidence).passed
 
 
-def test_invoice_engine_maps_fields_and_fills_gst_from_rules(azure, monkeypatch):
+def test_invoice_engine_maps_fields_and_fills_gaps_from_rules(azure, monkeypatch):
     fake, transport, ctx = azure
     import app.pipeline.engines.azure_di as mod
     monkeypatch.setattr(mod.AzureClient, "__init__", _patched_init(mod.AzureClient.__init__))
     r = AzureInvoiceEngine(transport).extract(ctx, DocType.INVOICE)
     d = r.document
-    assert (d.document_number, d.document_date, d.currency, d.total) == ("SIS/2025-26/0142", "2025-08-14", "INR", 70800)
-    assert d.line_items[1].tax_rate == 18 and d.line_items[0].hsn_sac == "9401"
-    assert d.igst == 10800 and d.buyer.gstin == BUYER_GSTIN  # Azure gave neither; rules over Azure's text did
+    assert (d.document_number, d.document_date, d.currency, d.total) == ("RIS-2025-0142", "2025-08-14", "USD", 64500)
+    assert d.line_items[1].tax_rate == 7.5 and d.tax_total == 4500
+    assert "Net 30" in d.payment_terms  # Azure didn't give it; rules over Azure's text did
     assert r.engine_confidence == 0.93 and validate(d, r.engine_confidence).passed
 
 
@@ -113,10 +111,10 @@ def test_highres_fallback_requests_addon_and_merges_previous(azure, monkeypatch)
     import app.pipeline.engines.azure_di as mod
     monkeypatch.setattr(mod.AzureClient, "__init__", _patched_init(mod.AzureClient.__init__))
     eng = AzureHighResFallback(transport)
-    eng.previous_results = [ExtractedDocument(po_number="PO-77", vendor=Party(pan="AAPFU0939F"))]
+    eng.previous_results = [ExtractedDocument(po_number="PO-77", vendor=Party(email="ap@ridge.example"))]
     r = eng.extract(ctx, DocType.INVOICE)
     assert "features=ocrHighResolution" in str(fake.calls[0].url)
-    assert r.document.po_number == "PO-77" and r.document.vendor.pan == "AAPFU0939F"
+    assert r.document.po_number == "PO-77" and r.document.vendor.email == "ap@ridge.example"
     s_ = get_settings()
     assert r.cost_usd == round(s_.azure_di_invoice_cost_per_page + s_.azure_di_highres_cost_per_page, 6)
 
@@ -147,10 +145,10 @@ def test_row_text_rebuilds_rows_from_polygons():
     def word(text, x, y):  # polygon: 4 corners, x/y pairs, in inches
         return {"content": text, "confidence": 0.99, "polygon": [x, y, x + 0.5, y, x + 0.5, y + 0.15, x, y + 0.15]}
 
-    raw = {"content": "Grand Total\nIGST @ 18%\n70,800.00\n10,800.00",  # reading order splits labels/values
-           "pages": [{"words": [word("IGST", 1, 5.0), word("@", 1.6, 5.0), word("18%", 1.9, 5.01), word("10,800.00", 6, 5.02),
-                                word("Grand", 1, 5.3), word("Total", 1.6, 5.31), word("70,800.00", 6, 5.3)]}]}
-    assert AnalyzeResult(raw, 1).row_text().splitlines() == ["IGST @ 18% 10,800.00", "Grand Total 70,800.00"]
+    raw = {"content": "Grand Total\nTax @ 8%\n64,800.00\n4,800.00",  # reading order splits labels/values
+           "pages": [{"words": [word("Tax", 1, 5.0), word("@", 1.6, 5.0), word("8%", 1.9, 5.01), word("4,800.00", 6, 5.02),
+                                word("Grand", 1, 5.3), word("Total", 1.6, 5.31), word("64,800.00", 6, 5.3)]}]}
+    assert AnalyzeResult(raw, 1).row_text().splitlines() == ["Tax @ 8% 4,800.00", "Grand Total 64,800.00"]
 
 
 def test_client_retries_throttling_and_dropped_connections(azure):

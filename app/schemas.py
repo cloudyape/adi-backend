@@ -42,8 +42,6 @@ class DocStatus(StrEnum):
 class Party(BaseModel):
     name: str | None = None
     address: str | None = None
-    gstin: str | None = Field(None, description="15-character Indian GSTIN, if present")
-    pan: str | None = None
     email: str | None = None
     phone: str | None = None
     state: str | None = Field(None, description="Two-letter US state of the address")
@@ -68,12 +66,11 @@ class LineItem(BaseModel):
     msrp: float | None = Field(None, description="Manufacturer's suggested retail / list price, if printed")
     margin_amount: float | None = Field(None, description="Margin By: dealer margin as an amount")
     margin_percent: float | None = Field(None, description="Margin By %: dealer margin as a percentage")
-    hsn_sac: str | None = Field(None, description="HSN or SAC code")
     quantity: float | None = None
     unit: str | None = None
     unit_price: float | None = None
     discount: float | None = Field(None, description="Discount amount for this line, in currency")
-    tax_rate: float | None = Field(None, description="Total GST/VAT rate in percent, e.g. 18")
+    tax_rate: float | None = Field(None, description="Sales tax rate in percent, e.g. 7.5")
     amount: float | None = Field(None, description="Line amount as printed, before tax")
     custom_fields: dict[str, Any] = Field(default_factory=dict, description="Values of custom line fields (settings page)")
 
@@ -85,16 +82,12 @@ class ExtractedDocument(BaseModel):
     due_date: str | None = Field(None, description="ISO date YYYY-MM-DD")
     valid_until: str | None = Field(None, description="Quotation validity date, ISO YYYY-MM-DD")
     po_number: str | None = None
-    currency: str | None = Field(None, description="ISO 4217 code, e.g. INR")
+    currency: str | None = Field(None, description="ISO 4217 code, e.g. USD")
     vendor: Party = Field(default_factory=Party)
     buyer: Party = Field(default_factory=Party)
     line_items: list[LineItem] = Field(default_factory=list)
     subtotal: float | None = Field(None, description="Sum of line amounts before tax")
     discount_total: float | None = None
-    cgst: float | None = None
-    sgst: float | None = None
-    igst: float | None = None
-    cess: float | None = None
     tax_total: float | None = Field(None, description="Total tax amount")
     shipping: float | None = None
     other_charges: float | None = Field(None, description="Doc, title, UCC, processing, setup and similar fees")

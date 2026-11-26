@@ -1,7 +1,7 @@
 """Combine extractions: keep the primary's values, fill its gaps from secondaries.
 
-Used so that (a) Azure's invoice model gets GST splits / GSTINs / validity dates that only our
-India-aware rules find, and (b) the fallback reuses whatever earlier tiers got right.
+Used so that (a) Azure's invoice model gets validity dates, fees and dealer-quote fields that only our
+rules find, and (b) the fallback reuses whatever earlier tiers got right.
 """
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from app.schemas import DocType, ExtractedDocument, LineItem, Party
 
 SCALARS = [
     "document_number", "document_date", "due_date", "valid_until", "po_number", "currency", "subtotal",
-    "discount_total", "cgst", "sgst", "igst", "cess", "tax_total", "shipping", "round_off", "total",
+    "discount_total", "tax_total", "shipping", "round_off", "total",
     "payment_terms", "margin_amount", "margin_percent", "other_charges", "trade_in", "down_payment", "notes",
 ]
 
@@ -46,7 +46,4 @@ def merge(primary: ExtractedDocument, *others: ExtractedDocument | None) -> Extr
                             li.options = [o.model_copy() for o in v]
                     elif getattr(li, k) is None and v is not None:
                         setattr(li, k, v)
-    # Tax total from components when only components were found
-    if out.tax_total is None and any(v is not None for v in (out.cgst, out.sgst, out.igst)):
-        out.tax_total = round(sum(v or 0 for v in (out.cgst, out.sgst, out.igst, out.cess)), 2)
     return out

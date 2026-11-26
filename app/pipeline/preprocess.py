@@ -166,7 +166,7 @@ def _garbled_ratio(text: str) -> float:
     tokens = [t for t in re.split(r"\s+", text) if len(t) >= 3]
     if not tokens:
         return 0.0
-    bad = sum(1 for t in tokens if not re.search(r"[aeiouAEIOU0-9]", t) or len(re.findall(r"[^\w.,:/\-₹$%()#@&]", t)) >= 2)
+    bad = sum(1 for t in tokens if not re.search(r"[aeiouAEIOU0-9]", t) or len(re.findall(r"[^\w.,:/\-$%()#@&]", t)) >= 2)
     return bad / len(tokens)
 
 

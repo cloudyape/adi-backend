@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import base64
 import logging
-import re
 import threading
 import time
 from dataclasses import dataclass, replace
@@ -241,7 +240,7 @@ def map_invoice(result: AnalyzeResult, hint: DocType | None) -> tuple[ExtractedD
     for it in (f.get("Items") or {}).get("valueArray", []):
         o = it.get("valueObject", {})
         items.append(LineItem(
-            description=_val(o.get("Description")), hsn_sac=_val(o.get("ProductCode")),
+            description=_val(o.get("Description")),
             quantity=_num(o.get("Quantity")), unit=_val(o.get("Unit")), unit_price=_num(o.get("UnitPrice")),
             tax_rate=_rate(o.get("TaxRate")), amount=_num(o.get("Amount")),
         ))
@@ -257,9 +256,9 @@ def map_invoice(result: AnalyzeResult, hint: DocType | None) -> tuple[ExtractedD
         po_number=_val(f.get("PurchaseOrder")),
         currency=currency,
         vendor=Party(name=_val(f.get("VendorName")) or _val(f.get("VendorAddressRecipient")),
-                     address=_val(f.get("VendorAddress")), gstin=_val(f.get("VendorTaxId"))),
+                     address=_val(f.get("VendorAddress"))),
         buyer=Party(name=_val(f.get("CustomerName")) or _val(f.get("CustomerAddressRecipient")),
-                    address=_val(f.get("CustomerAddress")), gstin=_val(f.get("CustomerTaxId"))),
+                    address=_val(f.get("CustomerAddress"))),
         line_items=items,
         subtotal=_num(f.get("SubTotal")),
         discount_total=_num(f.get("TotalDiscount")),
@@ -267,9 +266,6 @@ def map_invoice(result: AnalyzeResult, hint: DocType | None) -> tuple[ExtractedD
         total=_num(f.get("InvoiceTotal")) or _num(f.get("AmountDue")),
         payment_terms=_val(f.get("PaymentTerm")),
     )
-    for party in (doc.vendor, doc.buyer):
-        if party.gstin:  # Azure keeps OCR punctuation in tax IDs ("27AAPFU0939F1Z.V")
-            party.gstin = re.sub(r"[^0-9A-Z]", "", party.gstin.upper()) or None
     return doc, float(docs[0].get("confidence") or 0.5)
 
 
@@ -284,7 +280,7 @@ class AzureInvoiceEngine(_AzureBase):
     def extract(self, ctx: DocumentContext, doc_type_hint: DocType | None = None) -> EngineResult:
         result = _client_or_unavailable(ctx, self.transport).analyze("prebuilt-invoice", ctx.azure_bytes, self.features)
         doc, confidence = map_invoice(result, doc_type_hint)
-        # Azure has no CGST/SGST/IGST split, quotation validity, or GSTIN checks: fill from rules over its OCR text.
+        # Azure has no quotation validity, fees or dealer-quote fields: fill from rules over its OCR text.
         rules = _rules_over_text(ctx, result.row_text(), result.word_confidence(), doc_type_hint).document
         doc = merge(doc, *self._extra_sources(), rules)
         return EngineResult(document=doc, engine_confidence=confidence,

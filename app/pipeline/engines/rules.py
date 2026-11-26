@@ -12,7 +12,7 @@ from app import tuning
 from app.pipeline.engines import us_quote
 from app.pipeline.engines.base import EngineResult
 from app.pipeline.kubota import enrich_models, normalize as normalize_dashes
-from app.pipeline.normalize import DATE_TOKEN, GSTIN_RE, amounts_in, parse_amount, parse_date
+from app.pipeline.normalize import DATE_TOKEN, amounts_in, parse_amount, parse_date
 from app.pipeline.preprocess import DocumentContext
 from app.schemas import DocType, ExtractedDocument, LineItem, OptionItem, Party
 
@@ -40,7 +40,7 @@ SUBTOTAL_LABEL = tuning.pattern("subtotal_label", "Subtotal labels", _LBL, "(", 
     r"(?<!discount\s)(?<!discount)sub[\s-]?total", r"taxable\s+(value|amount)", r"total\s+before\s+tax", r"net\s+amount",
     r"total\s+taxable"], ")")
 TAX_LABEL = tuning.pattern("tax_label", "Tax total labels", _LBL, "(", [
-    r"total\s+tax", r"total\s+gst", r"tax\s+amount", r"\bvat\b", r"total\s+vat"], ")")
+    r"total\s+tax", r"sales\s+tax", r"tax\s+amount", r"\bvat\b", r"total\s+vat"], ")")
 DISCOUNT_LABEL = tuning.pattern("discount_label", "Discount row labels", _LBL, r"\b(", [r"discount", r"less"],
                                 r")\b(?!\s*(?:sub[\s-]*total|price|pricing))")
 SHIPPING_LABEL = tuning.pattern("shipping_label", "Shipping labels", _LBL, r"\b(", [
@@ -53,7 +53,6 @@ def total_patterns() -> list[tuple[str, str]]:
     """(field, regex text) in the order the totals are matched; the labels come from the active settings."""
     return [
         ("total", TOTAL_LABEL.source), ("subtotal", SUBTOTAL_LABEL.source),
-        ("cgst", r"\bcgst\b"), ("sgst", r"\b(sgst|utgst)\b"), ("igst", r"\bigst\b"), ("cess", r"\bcess\b"),
         ("tax_total", TAX_LABEL.source), ("discount_total", DISCOUNT_LABEL.source), ("shipping", SHIPPING_LABEL.source),
         ("round_off", ROUND_OFF_LABEL.source),
     ]
@@ -80,12 +79,11 @@ HEADER_SYNONYMS = {  # the built-in column headings; the active settings' are in
     "margin_percent": ["margin %", "margin%", "margin by %", "margin (%)", "margin pct", "margin percent"],
     "margin_amount": ["margin by", "margin amount", "margin amt", "dealer margin", "margin"],
     "description": ["description", "item", "particulars", "product", "service", "details", "goods"],
-    "hsn_sac": ["hsn", "sac"],
     "quantity": ["qty", "quantity", "nos", "units"],
     "unit_price": ["rate", "unit price", "price", "unit cost", "mrp"],
     "unit": ["uom", "unit"],
     "discount": ["disc", "discount"],
-    "tax_rate": ["gst %", "gst%", "tax %", "tax%", "gst rate", "tax rate", "vat %"],
+    "tax_rate": ["tax %", "tax%", "tax rate", "vat %"],
     "amount": ["amount", "total", "value", "line total", "taxable"],
 }
 tuning.register_columns(HEADER_SYNONYMS)
@@ -96,11 +94,11 @@ tuning.register_columns(HEADER_SYNONYMS)
 # so values like "5E Series" or "Valid for 30 days" aren't cut.
 _LABEL_CUT = re.compile(
     r"\s{2,}|\s+(?=(?:quotation|quote|invoice|ref)\s*(?:no\.?|#|number)\b"
-    r"|(?:date|dated|valid\s+(?:until|till|upto)|gstin|series|model|base\s+price|(?:dealer\s+)?margin)\s*[:\-])",
+    r"|(?:date|dated|valid\s+(?:until|till|upto)|series|model|base\s+price|(?:dealer\s+)?margin)\s*[:\-])",
     re.I,
 )
 _STOP_LINE = re.compile(
-    r"^\s*(sub[\s-]?total|total|grand|cgst|sgst|igst|tax|gst|discount|round|amount|payment|terms|remarks?|notes?|comments?|"
+    r"^\s*(sub[\s-]?total|total|grand|tax|discount|round|amount|payment|terms|remarks?|notes?|comments?|"
     r"series|model|base\s+price|basic\s+price|(dealer\s+)?margin|for\s+|authori[sz]ed|bank|delivery|warranty|"
     r"bill\s+to|ship\s+to|qty|description|#)\b",
     re.I,
@@ -121,7 +119,7 @@ def _option_from(text: str) -> OptionItem | None:
     text = re.sub(r"^\s*(?:[-•*·]|\d{1,2}[.)])\s*", "", text).strip(" ,;")
     if not re.search(r"[A-Za-z]", text):
         return None
-    m = re.match(r"^(.*?[A-Za-z].*?)[\s:@-]*(?:₹|rs\.?|inr)?\s*((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?)\s*(?:/-)?$", text, re.I)
+    m = re.match(r"^(.*?[A-Za-z].*?)[\s:@-]*\$?\s*((?:\d{1,3}(?:,\d{2,3})+|\d+)(?:\.\d{1,2})?)\s*(?:/-)?$", text, re.I)
     if m and not re.search(r"\d\s*%$", text):
         return OptionItem(name=m.group(1).strip(" :-"), price=parse_amount(m.group(2)))
     return OptionItem(name=text)
@@ -209,10 +207,9 @@ def apply_dealer_fields(doc: ExtractedDocument, f: dict, warnings: list[str]) ->
 
 
 def clean_ocr_text(text: str) -> str:
-    """Undo common OCR artefacts: table-border pipes/underscores and GSTINs split by a space."""
+    """Undo common OCR artefacts: table-border pipes and underscores."""
     text = re.sub(r"\s*[|¦]\s*", " ", text)
     text = re.sub(r"(?<=\s)_+(?=\s)", " ", text)
-    text = re.sub(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z])\s?([1-9A-Z])\s?(Z)\s?([0-9A-Z])\b", r"\1\2\3\4", text)
     return re.sub(r"[ \t]{2,}", " ", text)
 
 
@@ -250,7 +247,7 @@ class RulesEngine:
         doc = ExtractedDocument(document_type=doc_type_hint or DocType.OTHER)
         warnings: list[str] = []
         us = us_quote.is_us(text)
-        dayfirst = not us  # US documents write dates month-first (02/11/2026 = Feb 11)
+        dayfirst = False  # US documents write dates month-first (02/11/2026 = Feb 11)
 
         doc.document_number = self._doc_number(text, doc.document_type) or dms_number(text)
         date_text = re.sub(r"(expir\w*|valid\w*|due|delivery|inquiry|ship(?:ping)?|order|printed|birth)\s*date", "_", text, flags=re.I)
@@ -265,23 +262,8 @@ class RulesEngine:
         doc.po_number = m.group(1) if m and doc.document_type != DocType.PURCHASE_ORDER and re.search(r"\d", m.group(1)) else None
         doc.currency = self._currency(text)
 
-        gstins = list(dict.fromkeys(GSTIN_RE.findall(text.upper())))
-        doc.vendor = Party(name=self._vendor_name(lines), gstin=gstins[0] if gstins else None)
-        doc.buyer = Party(name=self._buyer_name(lines), gstin=gstins[1] if len(gstins) > 1 else None)
-        if gstins:
-            # Assign GSTIN by proximity to the buyer label when possible
-            buyer_idx = next((i for i, ln in enumerate(lines) if BUYER_LABEL.match(ln)), None)
-            if buyer_idx is not None:
-                before = [g for g in gstins if any(g in ln.upper() for ln in lines[:buyer_idx])]
-                after = [g for g in gstins if any(g in ln.upper() for ln in lines[buyer_idx:])]
-                if before:
-                    doc.vendor.gstin = before[0]
-                if after and after[0] != doc.vendor.gstin:
-                    doc.buyer.gstin = after[0]
-                elif not before and after:
-                    doc.vendor.gstin, doc.buyer.gstin = None, after[0]
-        m = re.search(r"\bPAN\s*(?:no\.?)?\s*[:\-]?\s*([A-Z]{5}\d{4}[A-Z])\b", text)
-        doc.vendor.pan = m.group(1) if m else (doc.vendor.gstin[2:12] if doc.vendor.gstin else None)
+        doc.vendor = Party(name=self._vendor_name(lines))
+        doc.buyer = Party(name=self._buyer_name(lines))
         m = re.search(r"[\w.+-]+@[\w-]+\.[\w.]+", text)
         doc.vendor.email = m.group(0) if m else None
 
@@ -319,9 +301,7 @@ class RulesEngine:
             doc.discount_total = round((charges["incentives"] or 0) + (0 if charges["incentives"] >= table_cuts else table_cuts), 2)
         if parsed.notes:
             doc.notes = "; ".join(filter(None, [doc.notes, *parsed.notes]))
-        # A US dealer quote is in dollars; "INR" here is OCR noise ("Rs" in an address), not rupees
-        doc.currency = "USD" if doc.currency in (None, "INR") and not re.search(r"₹|\bINR\b", "\n".join(raw_lines)) \
-            else (doc.currency or "USD")
+        doc.currency = doc.currency or "USD"
         dealer = us_quote.dealer_name(raw_lines, filename)
         doc.vendor.name = dealer  # None when the dealer name is only in a logo: escalate / review instead of guessing
         labelled = us_quote.customer_name(raw_lines)
@@ -329,8 +309,6 @@ class RulesEngine:
             doc.buyer.name = labelled
         if doc.buyer.name and dealer and doc.buyer.name.lower() == dealer.lower():
             doc.buyer.name = None
-        if not doc.vendor.gstin:  # US documents carry no GST; any CGST/SGST/IGST hits are stray matches
-            doc.cgst = doc.sgst = doc.igst = doc.cess = None
 
     # ---------- header fields ----------
     @staticmethod
@@ -371,18 +349,16 @@ class RulesEngine:
 
     @staticmethod
     def _currency(text: str) -> str | None:
-        if re.search(r"₹|\bINR\b|\bRs\.?\s?\d|\brupees\b", text, re.I):
-            return "INR"
         for code, pat in [("USD", r"\$|\bUSD\b"), ("EUR", r"€|\bEUR\b"), ("GBP", r"£|\bGBP\b"), ("AED", r"\bAED\b")]:
             if re.search(pat, text):
                 return code
-        return "INR" if re.search(r"\bGSTIN\b", text, re.I) else None
+        return None
 
     @staticmethod
     def _vendor_name(lines: list[str]) -> str | None:
         """Issuer name: first name-like line in the header block, above the buyer section."""
         cut = re.compile(r"\s*\b(tax\s+invoice|invoice|quotation|quote|estimate|pro[\s-]?forma|credit\s+note|debit\s+note|"
-                         r"purchase\s+order|bill\s+of\s+supply|gstin|gst\s*no|pan|date|no\.|phone|tel|mob|email|original|duplicate)\b.*$", re.I)
+                         r"purchase\s+order|date|no\.|phone|tel|mob|email|original|duplicate)\b.*$", re.I)
         for ln in lines[:12]:
             if BUYER_LABEL.match(ln):
                 break
@@ -441,8 +417,6 @@ class RulesEngine:
                     doc.total = nums[-1]
         if doc.subtotal is not None and doc.total is not None and doc.subtotal > doc.total and doc.discount_total is None:
             doc.subtotal, doc.total = doc.total, doc.subtotal
-        if doc.tax_total is None and any(v is not None for v in (doc.cgst, doc.sgst, doc.igst)):
-            doc.tax_total = round(sum(v or 0 for v in (doc.cgst, doc.sgst, doc.igst, doc.cess)), 2)
 
     # ---------- line items ----------
     def _items_from_tables(self, ctx: DocumentContext) -> list[LineItem]:
@@ -485,7 +459,7 @@ class RulesEngine:
         desc = cell("description") or " ".join(filter(None, [cell("series"), cell("model")])) or None
         amount = parse_amount(cell("amount"))
         base = parse_amount(cell("base_price"))
-        if not desc or (amount is None and base is None) or re.match(r"^(sub\s*total|total|grand|cgst|sgst|igst|tax|discount|round)", desc, re.I):
+        if not desc or (amount is None and base is None) or re.match(r"^(sub\s*total|total|grand|tax|discount|round)", desc, re.I):
             return None
         rate = cell("tax_rate")
         pct = cell("margin_percent")
@@ -497,7 +471,6 @@ class RulesEngine:
             base_price=base,
             margin_amount=parse_amount(cell("margin_amount")),
             margin_percent=parse_amount(pct.replace("%", "")) if pct else None,
-            hsn_sac=cell("hsn_sac"),
             quantity=parse_amount(cell("quantity")),
             unit=cell("unit"),
             unit_price=parse_amount(cell("unit_price")),
@@ -511,7 +484,7 @@ class RulesEngine:
         """Untabled text: `<desc> ... <qty> <rate> <amount>` where qty * rate ~= amount."""
         items = []
         for ln in lines:
-            if re.match(r"^\s*(sub\s*total|total|grand|cgst|sgst|igst|tax|discount|round|amount|balance)", ln, re.I):
+            if re.match(r"^\s*(sub\s*total|total|grand|tax|discount|round|amount|balance)", ln, re.I):
                 continue
             m = re.match(r"^\s*(?:\d{1,3}[.)]?\s+)?(.*?[A-Za-z].*?)\s+((?:[\d,]+(?:\.\d+)?%?\s+){1,4}[\d,]+(?:\.\d{1,2})?)\s*$", ln)
             if not m:
@@ -526,10 +499,7 @@ class RulesEngine:
             plausible = qty > 0 and (abs(qty * price - amount) <= max(1.0, 0.01 * amount) or (qty == int(qty) and qty < 10000 and price > 0))
             if plausible:
                 desc = m.group(1).strip()
-                raw_nums = [x for x in m.group(2).split() if not x.endswith("%")]
-                hsn = re.search(r"\b(\d{4,8})\b", desc)
-                hsn_code = hsn.group(1) if hsn else (raw_nums[0] if len(nums) >= 4 and re.fullmatch(r"\d{4,8}", raw_nums[0]) else None)
-                items.append(LineItem(description=desc, quantity=qty, unit_price=price, amount=amount, hsn_sac=hsn_code))
+                items.append(LineItem(description=desc, quantity=qty, unit_price=price, amount=amount))
         return items
 
 

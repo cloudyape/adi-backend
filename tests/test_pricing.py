@@ -124,18 +124,18 @@ def test_price_file_upload_recalculates_existing_quotes(client):
     before = client.get(f"/api/documents/{doc_id}").json()["record"]["data"]
     assert before["margin_amount"] is None
 
-    csv = b"Model,Dealer Cost\n5050E 4WD,790000\n"
+    csv = b"Model,Dealer Cost\n5050E 4WD,79000\n"
     r = client.post("/api/price-files", files={"file": ("tractor-costs.csv", csv, "text/csv")})
     assert r.status_code == 200 and r.json()["row_count"] == 1 and r.json()["records_recalculated"] >= 1
     after = client.get(f"/api/documents/{doc_id}").json()["record"]["data"]
-    # Base Price = machine + priced options (1,035,000); margin = base - dealer net of the model
-    assert after["line_items"][0]["margin_amount"] == 1035000 - 790000 == after["margin_amount"]
-    assert after["margin_percent"] == round(245000 / 1035000 * 100, 2)
+    # Base Price = machine + priced options (103,500); margin = base - dealer net of the model
+    assert after["line_items"][0]["margin_amount"] == 103500 - 79000 == after["margin_amount"]
+    assert after["margin_percent"] == round(24500 / 103500 * 100, 2)
     assert after["margin_source"].startswith("dealer cost: tractor-costs.csv")
 
     assert client.post("/api/price-files", files={"file": ("bad.csv", b"a,b\n", "text/csv")}).status_code == 422
     pf_id = r.json()["id"]
-    assert client.get(f"/api/price-files/{pf_id}/entries").json()["items"][0]["dealer_cost"] == 790000
+    assert client.get(f"/api/price-files/{pf_id}/entries").json()["items"][0]["dealer_cost"] == 79000
 
 
 def test_template_rows_with_zero_cost_are_ignored():

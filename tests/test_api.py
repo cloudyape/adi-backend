@@ -35,14 +35,14 @@ def test_upload_extract_and_query(client, sample_dir):
     d = upload(client, sample_dir / "invoice_digital.pdf", "application/pdf")
     doc = client.get(f"/api/documents/{d['id']}").json()
     assert doc["status"] == "extracted" and doc["complexity"] == "easy" and doc["final_engine"] == "rules"
-    assert doc["total_cost_usd"] == 0 and doc["record"]["data"]["total"] == 70800.0
+    assert doc["total_cost_usd"] == 0 and doc["record"]["data"]["total"] == 64500.0
     assert len(doc["attempts"]) == 1 and doc["attempts"][0]["accepted"]
 
     # duplicate upload is detected by content hash
     assert upload(client, sample_dir / "invoice_digital.pdf", "application/pdf")["duplicate"]
 
-    recs = client.get("/api/records", params={"gstin": "27AAPFU0939F1ZV"}).json()["items"]
-    assert any(r["document_number"] == "SIS/2025-26/0142" for r in recs)
+    recs = client.get("/api/records", params={"vendor": "Ridge Industrial"}).json()["items"]
+    assert any(r["document_number"] == "RIS-2025-0142" for r in recs)
     assert client.get(f"/api/documents/{d['id']}/file").status_code == 200
 
 
@@ -62,11 +62,11 @@ def test_scanned_without_ocr_or_azure_goes_to_review_then_human_corrects(client,
     assert r.status_code == 400 and "dealer name missing" in r.json()["detail"]
 
     corrected = {
-        "document_type": "invoice", "document_number": "SIS/2025-26/0142", "document_date": "2025-08-14",
-        "currency": "INR", "vendor": {"name": "Sharma Industrial Supplies Pvt Ltd", "gstin": "27AAPFU0939F1ZV"},
-        "buyer": {"name": "Tutorlabs Learning Solutions LLP"},
+        "document_type": "invoice", "document_number": "RIS-2025-0142", "document_date": "2025-08-14",
+        "currency": "USD", "vendor": {"name": "Ridge Industrial Supply Inc"},
+        "buyer": {"name": "Sample Farms LLC"},
         "line_items": [{"description": "Chairs", "quantity": 10, "unit_price": 6000, "amount": 60000}],
-        "subtotal": 60000, "igst": 10800, "tax_total": 10800, "total": 70800,
+        "subtotal": 60000, "tax_total": 4500, "total": 64500,
     }
     r = client.post(f"/api/documents/{d['id']}/review", json={"action": "approve", "reviewer": "qa@example.com", "data": corrected})
     assert r.status_code == 200
@@ -98,7 +98,7 @@ class FakeGraph:
         self.pdf, self.html = pdf, html
 
     def messages_since(self, since, limit):
-        yield {"id": "m1", "subject": "Invoice SIS/0142", "from": {"emailAddress": {"address": "billing@vendor.in"}},
+        yield {"id": "m1", "subject": "Invoice RIS-0142", "from": {"emailAddress": {"address": "billing@vendor.example"}},
                "receivedDateTime": "2025-09-10T10:00:00Z", "hasAttachments": True, "bodyPreview": "Please find attached",
                "body": {"contentType": "html", "content": "<p>Please find attached</p>"}}
         yield {"id": "m2", "subject": "Invoice QP-7781", "from": {"emailAddress": {"address": "print@quick.in"}},
@@ -148,18 +148,18 @@ def test_dealer_quote_end_to_end_and_review_derives_margin(client):
     assert doc["status"] == "extracted" and doc["final_engine"] == "rules"
     data = doc["record"]["data"]
     li = data["line_items"][0]
-    assert (li["series"], li["model"], li["base_price"], li["margin_percent"]) == ("5E Series", "5050E 4WD", 850000, 5)
+    assert (li["series"], li["model"], li["base_price"], li["margin_percent"]) == ("5E Series", "5050E 4WD", 85000, 5)
     assert len(li["options"]) == 2 and data["notes"].startswith("Delivery")
 
     rec = next(x for x in client.get("/api/records", params={"doc_type": "quotation"}).json()["items"] if x["document_id"] == doc_id)
-    assert rec["margin_amount"] == 51750
+    assert rec["margin_amount"] == 5175
 
     # Reviewer changes the margin to 6% and clears the amount: the amount is recalculated
     data["line_items"][0].update(margin_percent=6, margin_amount=None)
     data.update(margin_percent=None, margin_amount=None)
     body = client.post(f"/api/documents/{doc_id}/review", json={"action": "correct", "data": data}).json()
     new = body["record"]["data"]
-    assert new["line_items"][0]["margin_amount"] == 62100 and new["margin_amount"] == 62100 and new["margin_percent"] == 6
+    assert new["line_items"][0]["margin_amount"] == 6210 and new["margin_amount"] == 6210 and new["margin_percent"] == 6
 
 
 def test_ktc_export_has_the_team_columns(client):

@@ -219,7 +219,7 @@ def list_documents(
     if q:
         like = f"%{q}%"
         stmt = stmt.where(or_(Document.filename.ilike(like), FinancialRecord.vendor_name.ilike(like),
-                              FinancialRecord.document_number.ilike(like), FinancialRecord.vendor_gstin.ilike(like)))
+                              FinancialRecord.document_number.ilike(like)))
     total = session.scalar(select(func.count()).select_from(stmt.subquery()))
     order = (Document.page_start, Document.id) if parent_id is not None else (Document.created_at.desc(), Document.id.desc())
     rows = session.scalars(stmt.order_by(*order).limit(limit).offset(offset)).all()
@@ -352,7 +352,7 @@ def submit_review(doc_id: int, body: ReviewIn, session: Session = Depends(get_se
 
 @app.get("/api/records")
 def list_records(
-    vendor: str | None = None, gstin: str | None = None, doc_type: str | None = None,
+    vendor: str | None = None, doc_type: str | None = None,
     date_from: str | None = None, date_to: str | None = None, verified_only: bool = False,
     limit: int = Query(100, le=1000), offset: int = 0, session: Session = Depends(get_session),
 ) -> dict:
@@ -361,8 +361,6 @@ def list_records(
     stmt = stmt.where(Document.status.in_([DocStatus.EXTRACTED, DocStatus.APPROVED]))
     if vendor:
         stmt = stmt.where(FinancialRecord.vendor_name.ilike(f"%{vendor}%"))
-    if gstin:
-        stmt = stmt.where(FinancialRecord.vendor_gstin == gstin.upper())
     if doc_type:
         stmt = stmt.where(FinancialRecord.doc_type == doc_type)
     if date_from:

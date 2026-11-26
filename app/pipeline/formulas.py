@@ -22,11 +22,9 @@ VARIABLES: dict[str, str] = {
     "subtotal": "Subtotal", "discount_total": "Discount", "tax_total": "Tax total", "shipping": "Shipping",
     "other_charges": "Fees", "fees": "Fees (same as other_charges)", "trade_in": "Trade-in",
     "down_payment": "Down payment", "round_off": "Round off", "total": "Grand total",
-    "margin_amount": "Margin By", "margin_percent": "Margin By %", "cgst": "CGST", "sgst": "SGST", "igst": "IGST",
-    "cess": "Cess",
+    "margin_amount": "Margin By", "margin_percent": "Margin By %",
     "line_sum": "Sum of the quote lines' amounts (only when every line has an amount)",
-    "taxes": "Tax total, or CGST + SGST + IGST + cess when no tax total is printed",
-    "gst": "CGST + SGST + IGST + cess (only when one of them is printed)",
+    "taxes": "Tax total (same as tax_total)",
 }
 OP = re.compile(r"<=|>=|=|<|>")
 NUMBER = re.compile(r"\d+(?:\.\d+)?$")
@@ -50,7 +48,7 @@ class Formula:
     right: list[Term]
 
 
-def _side(text: str, where: str) -> list[Term]:
+def _side(text: str, where: str, extra: frozenset[str]) -> list[Term]:
     s = text.strip()
     if not s:
         raise ValueError(f"nothing on the {where} side")
@@ -67,30 +65,31 @@ def _side(text: str, where: str) -> list[Term]:
             raise ValueError(f"'{body}' has an unmatched bracket")
         names = [n.strip() for n in body.strip("[]").split("|")]
         for n in names:
-            if not n or not (n in VARIABLES or NUMBER.match(n)):
+            if not n or not (n in VARIABLES or n in extra or NUMBER.match(n)):
                 raise ValueError(f"unknown value '{n}'")
         terms.append(Term(1 if sign == "+" else -1, names, optional))
     return terms
 
 
-def parse(text: str) -> Formula:
-    """Raises ValueError saying what is wrong."""
+def parse(text: str, extra: frozenset[str] = frozenset()) -> Formula:
+    """Raises ValueError saying what is wrong. `extra`: custom number fields the formula may use."""
     t = (text or "").strip().lower()
     ops = OP.findall(t)
     if len(ops) != 1:
         raise ValueError("use exactly one of =, <=, >=, <, >")
     left, right = OP.split(t)
-    return Formula(_side(left, "left"), ops[0], _side(right, "right"))
+    return Formula(_side(left, "left", extra), ops[0], _side(right, "right", extra))
 
 
-def values(doc: ExtractedDocument) -> dict[str, float | None]:
+def values(doc: ExtractedDocument, extra: frozenset[str] = frozenset()) -> dict[str, float | None]:
     v: dict[str, float | None] = {k: getattr(doc, k, None) for k in VARIABLES if hasattr(doc, k)}
+    for k in extra:
+        x = (doc.custom_fields or {}).get(k)
+        v[k] = float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
     v["fees"] = doc.other_charges
     lines = doc.line_items
     v["line_sum"] = sum(li.amount or 0 for li in lines) if lines and all(li.amount is not None for li in lines) else None
-    parts = (doc.cgst, doc.sgst, doc.igst)
-    v["gst"] = sum(x or 0 for x in (*parts, doc.cess)) if any(x is not None for x in parts) else None
-    v["taxes"] = doc.tax_total if doc.tax_total is not None else v["gst"]
+    v["taxes"] = doc.tax_total
     return v
 
 
@@ -140,9 +139,15 @@ def evaluate(f: Formula, vals: dict[str, float | None], tol: float) -> tuple[boo
 OR = re.compile(r"\s+or\s+", re.I)
 
 
-def parse_any(text: str) -> list[Formula]:
+def parse_any(text: str, extra: frozenset[str] = frozenset()) -> list[Formula]:
     """'a = b or a = c': the check passes when any part holds."""
-    return [parse(part) for part in OR.split((text or "").strip())]
+    return [parse(part, extra) for part in OR.split((text or "").strip())]
+
+
+def custom_names(fields: list[dict]) -> frozenset[str]:
+    """Custom fields a formula can use: number fields read for the whole quote."""
+    return frozenset(f["key"] for f in fields if f.get("type") == "number" and f.get("level") == "quote"
+                     and f.get("key") and f["key"] not in VARIABLES)
 
 
 def evaluate_any(parts: list[Formula], vals: dict[str, float | None], tol: float) -> tuple[bool, bool, str]:

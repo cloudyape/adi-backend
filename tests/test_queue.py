@@ -77,10 +77,10 @@ def test_expired_lease_is_taken_over_and_unfinished_documents_recovered():
 def test_over_long_values_are_clipped_not_fatal():
     from app.models import LineItemRow
 
-    row = LineItemRow(position=0, hsn_sac="X" * 40, unit="Y" * 80)
+    row = LineItemRow(position=0, model="X" * 300, unit="Y" * 80)
     from app.models import _clip_strings
     _clip_strings(None, None, row)
-    assert len(row.hsn_sac) == 16 and len(row.unit) == 32
+    assert len(row.model) == 256 and len(row.unit) == 32
 
 
 def test_pdf_helpers_are_safe_from_many_threads(sample_dir):

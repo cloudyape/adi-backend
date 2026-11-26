@@ -26,14 +26,14 @@ SOURCES = {
     'notes_label': '^\\s*(remarks?|notes?|comments?|special\\s+(?:instructions|notes))\\s*[:\\-]\\s*(.*)$',
     'total_label': '(grand\\s+total|total\\s+amount\\s+(payable|due)|amount\\s+payable|net\\s+payable|total\\s+payable|invoice\\s+total|balance\\s+due|total\\s+due)',
     'subtotal_label': '((?<!discount\\s)(?<!discount)sub[\\s-]?total|taxable\\s+(value|amount)|total\\s+before\\s+tax|net\\s+amount|total\\s+taxable)',
-    'tax_label': '(total\\s+tax|total\\s+gst|tax\\s+amount|\\bvat\\b|total\\s+vat)',
+    'tax_label': '(total\\s+tax|sales\\s+tax|tax\\s+amount|\\bvat\\b|total\\s+vat)',
     'discount_label': '\\b(discount|less)\\b(?!\\s*(?:sub[\\s-]*total|price|pricing))',
     'shipping_label': '\\b(shipping|freight|delivery\\s+charges?|packing\\s*(&|and)?\\s*forwarding)\\b(?!\\s*(?:address|to\\b|via|method|date|instructions))',
     'round_off_label': '\\bround(ed)?[\\s-]*off\\b|\\brounding\\b',
     'serial_label': '\\b[A-Z0-9]{15,}\\b|\\(?serial\\s*number:|\\bS/N\\b',
     'stock_label': '\\b(?:stock\\s*#)',
 }
-COLUMNS = {'series': ['series', 'product line', 'range'], 'model': ['model', 'variant'], 'options': ['options', 'option', 'accessories', 'add-ons', 'addons', 'optional'], 'base_price': ['base price', 'basic price', 'ex-showroom', 'ex showroom', 'list price'], 'margin_percent': ['margin %', 'margin%', 'margin by %', 'margin (%)', 'margin pct', 'margin percent'], 'margin_amount': ['margin by', 'margin amount', 'margin amt', 'dealer margin', 'margin'], 'description': ['description', 'item', 'particulars', 'product', 'service', 'details', 'goods'], 'hsn_sac': ['hsn', 'sac'], 'quantity': ['qty', 'quantity', 'nos', 'units'], 'unit_price': ['rate', 'unit price', 'price', 'unit cost', 'mrp'], 'unit': ['uom', 'unit'], 'discount': ['disc', 'discount'], 'tax_rate': ['gst %', 'gst%', 'tax %', 'tax%', 'gst rate', 'tax rate', 'vat %'], 'amount': ['amount', 'total', 'value', 'line total', 'taxable']}
+COLUMNS = {'series': ['series', 'product line', 'range'], 'model': ['model', 'variant'], 'options': ['options', 'option', 'accessories', 'add-ons', 'addons', 'optional'], 'base_price': ['base price', 'basic price', 'ex-showroom', 'ex showroom', 'list price'], 'margin_percent': ['margin %', 'margin%', 'margin by %', 'margin (%)', 'margin pct', 'margin percent'], 'margin_amount': ['margin by', 'margin amount', 'margin amt', 'dealer margin', 'margin'], 'description': ['description', 'item', 'particulars', 'product', 'service', 'details', 'goods'], 'quantity': ['qty', 'quantity', 'nos', 'units'], 'unit_price': ['rate', 'unit price', 'price', 'unit cost', 'mrp'], 'unit': ['uom', 'unit'], 'discount': ['disc', 'discount'], 'tax_rate': ['tax %', 'tax%', 'tax rate', 'vat %'], 'amount': ['amount', 'total', 'value', 'line total', 'taxable']}
 PROMPT_SHA256 = '60fe4fac9b208a85b49d69e783d9276b2681495cadf96a6cffa27fef5e8839b0'
 SERIES = {'SVL': 'S Series', 'SSV': 'S Series', 'KX': 'K Series', 'U': 'U Series', 'B': 'B Series', 'BX': 'BX Series', 'L': 'L Series', 'LX': 'LX Series', 'MX': 'MX Series'}
 KTC_SERIES = {'SVL': 'S', 'SCL': 'SC', 'KX': 'K', 'K': 'K', 'U': 'K', 'R': 'R', 'SSV': 'SL'}

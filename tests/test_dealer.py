@@ -24,13 +24,13 @@ def test_label_style_quote_extracts_all_dealer_fields(quote_ctx):
     r = RulesEngine().extract(quote_ctx, ident.doc_type)
     d = r.document
     li = d.line_items[0]
-    assert (li.series, li.model, li.base_price) == ("5E Series", "5050E 4WD", 850000)
-    assert [(o.name, o.price) for o in li.options] == [("Front End Loader", 120000), ("Rotavator 7 ft", 65000)]
-    assert li.amount == 1035000 == d.subtotal  # base + options, cross-checked against the printed subtotal
-    assert (li.margin_amount, li.margin_percent) == (51750, 5.0)
-    assert (d.margin_amount, d.margin_percent) == (51750, 5.0)
+    assert (li.series, li.model, li.base_price) == ("5E Series", "5050E 4WD", 85000)
+    assert [(o.name, o.price) for o in li.options] == [("Front End Loader", 12000), ("Rotary Tiller 7 ft", 6500)]
+    assert li.amount == 103500 == d.subtotal  # base + options, cross-checked against the printed subtotal
+    assert (li.margin_amount, li.margin_percent) == (5175, 5.0)
+    assert (d.margin_amount, d.margin_percent) == (5175, 5.0)
     assert d.notes.startswith("Delivery within 3 weeks") and d.notes.endswith("first two free services.")
-    assert d.valid_until == "2026-12-10" and d.total == 1159200
+    assert d.valid_until == "2026-12-10" and d.total == 111780
     rep = validate(d, r.engine_confidence)
     assert rep.passed, rep.messages()
 
@@ -50,7 +50,7 @@ def test_table_style_multi_unit_quote():
 
 
 def test_options_parsing_and_label_cut():
-    opts = parse_options_text("Sunroof ₹45,000; Tow hitch 12,000/-, Mud flaps")
+    opts = parse_options_text("Sunroof $45,000; Tow hitch 12,000, Mud flaps")
     assert [(o.name, o.price) for o in opts] == [("Sunroof", 45000), ("Tow hitch", 12000), ("Mud flaps", None)]
     assert _cut("5E Series Quotation No: Q-1") == "5E Series"
     assert _cut("5050E 4WD Date: 10/11/2026") == "5050E 4WD"
@@ -68,7 +68,7 @@ def test_derive_fills_missing_margin_half():
 
 
 def _quote(**kw) -> ExtractedDocument:
-    base = dict(document_type=DocType.QUOTATION, document_number="Q-1", document_date="2026-11-10", currency="INR",
+    base = dict(document_type=DocType.QUOTATION, document_number="Q-1", document_date="2026-11-10", currency="USD",
                 vendor=Party(name="Dealer"), subtotal=1000, tax_total=0, total=1000,
                 line_items=[LineItem(description="Unit", quantity=1, unit_price=1000, amount=1000, base_price=1000)])
     base.update(kw)

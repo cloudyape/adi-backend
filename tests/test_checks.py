@@ -80,7 +80,44 @@ def test_compare_shows_check_changes():
 def test_defaults_behave_as_before():
     # document number: warning on quotes / US paperwork, error otherwise
     assert _codes(_doc(document_number=None))["missing"] == "warning"
-    assert _codes(_doc(document_number=None, document_type="invoice", currency="INR"))["missing"] == "error"
+    assert _codes(_doc(document_number=None, document_type="invoice", currency="EUR"))["missing"] == "error"
     # lines vs subtotal: lines, lines - discount, or lines + fees; not lines - discount + fees together
     assert "lines_vs_subtotal" not in _codes(_doc(subtotal=29000, discount_total=1000, total=30800))
     assert "lines_vs_subtotal" in _codes(_doc(subtotal=29500, discount_total=1000, other_charges=500, total=31300))
+
+
+def test_no_india_gst_checks():
+    assert not {"gstin", "gst_consistency"} & set(tuning.CHECKS)
+    assert all("gst" not in f["formula"] for f in tuning.FORMULAS) and "gst" not in formulas.VARIABLES
+    assert not {"gstin", "cgst", "sgst", "igst", "cess"} & set(ExtractedDocument.model_fields)
+    assert "gstin" not in Party.model_fields and "hsn_sac" not in LineItem.model_fields
+
+
+def test_saved_versions_drop_the_removed_gst_formula():
+    saved = tuning.clean(tuning.defaults())
+    saved["builtin"]["formulas"]["tax_components"] = "tax_total = gst"  # saved when the code still had it
+    saved["validations"]["formulas"].append({"key": "tax_components", "label": "GST parts add up", "formula": "tax_total = gst",
+                                             "severity": "error", "enabled": True})
+    assert "tax_components" not in [f["key"] for f in tuning.upgrade(saved)["validations"]["formulas"]]
+
+
+def test_formulas_can_use_custom_number_fields():
+    data = tuning.defaults()
+    data["custom_fields"] = [{"label": "Freight quoted", "type": "number", "level": "quote"}]
+    data["validations"]["formulas"].append({"label": "Freight within total", "formula": "freight_quoted <= total", "severity": "warning"})
+    data = tuning.clean(data)
+    assert _codes(_doc(custom_fields={"freight_quoted": 99999}), data).get("freight_within_total") == "warning"
+    assert "freight_within_total" not in _codes(_doc(custom_fields={"freight_quoted": 500}), data)
+    data["custom_fields"] = []
+    with pytest.raises(ValueError, match="unknown value 'freight_quoted'"):
+        tuning.clean(data)
+
+
+def test_saved_versions_lose_indian_label_words():
+    old = tuning.clean(tuning.defaults())
+    old["patterns"]["tax_label"] = [r"total\s+tax", r"total\s+gst", r"tax\s+amount", r"\bvat\b", r"total\s+vat"]
+    old["columns"]["hsn_sac"] = ["hsn", "sac"]
+    old["columns"]["tax_rate"] = ["gst %", "gst%", "tax %", "tax%", "gst rate", "tax rate", "vat %"]
+    up = tuning.upgrade(old)
+    assert up["patterns"]["tax_label"] == [r"total\s+tax", r"sales\s+tax", r"tax\s+amount", r"\bvat\b", r"total\s+vat"]
+    assert "hsn_sac" not in up["columns"] and up["columns"]["tax_rate"] == ["tax %", "tax%", "tax rate", "vat %"]

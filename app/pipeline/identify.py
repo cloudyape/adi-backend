@@ -17,7 +17,7 @@ log = logging.getLogger(__name__)
 KEYWORDS: dict[DocType, list[tuple[str, float]]] = {
     DocType.INVOICE: [
         (r"\btax\s+invoice\b", 3), (r"\binvoice\s*(no|number|#|date)\b", 3), (r"\binvoice\b", 1.5),
-        (r"\bbill\s+(no|of supply)\b", 2), (r"\bamount\s+due\b", 1), (r"\bgstin\b", 1), (r"\birn\b", 1),
+        (r"\bbill\s+no\b", 2), (r"\bamount\s+due\b", 1),
     ],
     DocType.QUOTATION: [
         (r"\bquotation\b", 3), (r"\bquote\s*(no|number|#|ref)\b", 3), (r"\bestimate\b", 1.5),
@@ -27,7 +27,7 @@ KEYWORDS: dict[DocType, list[tuple[str, float]]] = {
     DocType.CREDIT_NOTE: [(r"\bcredit\s+note\b", 4), (r"\bdebit\s+note\b", 3)],
     DocType.PURCHASE_ORDER: [(r"\bpurchase\s+order\b", 4), (r"\bp\.?o\.?\s*(no|number|#)\b", 1.5)],
 }
-FINANCIAL_SIGNALS = [r"\btotal\b", r"\bqty\b|\bquantity\b", r"\brate\b|\bunit\s+price\b", r"\bcgst|sgst|igst|gst|vat\b", r"₹|\brs\.?\b|\binr\b|\$"]
+FINANCIAL_SIGNALS = [r"\btotal\b", r"\bqty\b|\bquantity\b", r"\brate\b|\bunit\s+price\b", r"\btax\b|\bvat\b", r"\$|\busd\b"]
 NEGATIVE = [r"\bnewsletter\b", r"\bunsubscribe\b", r"\bresume\b|\bcurriculum vitae\b", r"\bpayslip\b|\bsalary slip\b"]
 
 

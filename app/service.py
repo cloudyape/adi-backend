@@ -328,7 +328,7 @@ def number_key(number: str) -> str:
 
 
 def find_duplicate(session: Session, doc: Document) -> int | None:
-    """Another non-rejected document from the same vendor (GSTIN, else name) with the same number."""
+    """Another non-rejected document from the same dealer (by name) with the same number."""
     rec = doc.record
     if rec is None or not rec.document_number:
         return None
@@ -340,9 +340,7 @@ def find_duplicate(session: Session, doc: Document) -> int | None:
         FinancialRecord.document_number.is_not(None),
         Document.status.not_in([DocStatus.REJECTED, DocStatus.DUPLICATE]),
     )
-    if rec.vendor_gstin:
-        stmt = stmt.where(FinancialRecord.vendor_gstin == rec.vendor_gstin)
-    elif rec.vendor_name:
+    if rec.vendor_name:
         stmt = stmt.where(func.lower(FinancialRecord.vendor_name) == rec.vendor_name.lower())
     else:
         return None
@@ -362,12 +360,12 @@ def _upsert_record(session: Session, doc: Document, data: ExtractedDocument, *, 
     rec = doc.record or FinancialRecord(document=doc)
     rec.doc_type = data.document_type.value if data.document_type != DocType.OTHER else (doc.doc_type or "other")
     for f in ("document_number", "document_date", "due_date", "valid_until", "po_number", "subtotal",
-              "discount_total", "cgst", "sgst", "igst", "tax_total", "total", "payment_terms",
+              "discount_total", "tax_total", "total", "payment_terms",
               "margin_amount", "margin_percent", "trade_in", "down_payment", "notes"):
         setattr(rec, f, getattr(data, f))
     rec.currency = (data.currency or "")[:3] or None
-    rec.vendor_name, rec.vendor_gstin = data.vendor.name, (data.vendor.gstin or "")[:15] or None
-    rec.buyer_name, rec.buyer_gstin = data.buyer.name, (data.buyer.gstin or "")[:15] or None
+    rec.vendor_name = data.vendor.name
+    rec.buyer_name = data.buyer.name
     rec.data = data.model_dump(mode="json")
     rec.line_items = [
         LineItemRow(position=i, **li.model_dump(mode="json", exclude={"stock_number", "serial_number", "custom_fields"}))  # full line kept in record.data
