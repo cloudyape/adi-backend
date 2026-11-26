@@ -5,7 +5,7 @@ HEADER = [
     ("document_number", "Quote number"), ("document_date", "Quote date"), ("valid_until", "Valid until"),
     ("vendor.name", "Dealer"), ("buyer.name", "Customer"), ("buyer.state", "Customer state"),
     ("subtotal", "Subtotal"), ("discount_total", "Discount"), ("tax_total", "Sales tax"), ("other_charges", "Fees"),
-    ("trade_in", "Trade-in"), ("total", "Total"), ("margin_amount", "Margin By"), ("margin_percent", "Margin By %"),
+    ("trade_in", "Trade-in"), ("down_payment", "Down payment"), ("total", "Total"), ("margin_amount", "Margin By"), ("margin_percent", "Margin By %"),
     ("notes", "Notes"),
 ]
 LINE = [("model", "model"), ("series", "series"), ("description", "description"), ("quantity", "quantity"),

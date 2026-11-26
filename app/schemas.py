@@ -99,6 +99,7 @@ class ExtractedDocument(BaseModel):
     shipping: float | None = None
     other_charges: float | None = Field(None, description="Doc, title, UCC, processing, setup and similar fees")
     trade_in: float | None = Field(None, description="Trade-in allowance credited against the sale (positive number)")
+    down_payment: float | None = Field(None, description="Cash down payment paid by the customer (positive number)")
     deductions: list[dict] = Field(default_factory=list, description="Every reduction printed: {label, amount (positive), kind}")
     offers: list[dict] = Field(default_factory=list, description="Financing and incentive offers printed on the quote: "
                                "{kind, description, percent, amount, term_months, monthly_payment}")

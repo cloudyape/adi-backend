@@ -76,6 +76,7 @@ SCHEMA = _obj({
     "tax_total": _n("number"),
     "fees_total": _n("number"),
     "trade_in": _n("number"),
+    "down_payment": _n("number"),
     "offers": {"type": "array", "items": OFFER},
     "total": _n("number"),
     "total_label": _n("string"),
@@ -179,6 +180,8 @@ Return JSON matching the schema. Rules:
   fees_total = every amount added between that price and the printed total: doc/title/UCC/setup/assembly/freight/
   processing fees, doc stamp, tire/battery fees, and insurance or service plans added into the total, discount_total = the sum of the discount, rebate,
   cash_discount and promo deductions (positive), trade_in = trade allowance (positive): only when printed.
+- down_payment = cash the customer pays up front (Down Payment, Cash Down, Deposit, Customer Cash), positive, only
+  when an amount is printed; also list it in deductions (kind down_payment). It never lowers subtotal or total.
 - Never invent values. Use null when a value is missing or unreadable. Numbers are plain numbers (99623.0).
 - document_kind: quote, sales_order, invoice, bill_of_sale, sale_contract, purchase_order, finance (a finance
   calculator or credit document with no equipment sale on it),
@@ -351,6 +354,7 @@ def to_document(data: dict) -> ExtractedDocument:
                    "kind": x.get("kind")} for x in data.get("deductions") or [] if x.get("amount")]
     cuts = round(sum(x["amount"] for x in deductions if x["kind"] in PRICE_CUTS), 2) or None
     trade = round(sum(x["amount"] for x in deductions if x["kind"] == "trade_in"), 2) or None
+    down = round(sum(x["amount"] for x in deductions if x["kind"] == "down_payment"), 2) or None
     discount = data.get("discount_total")
     discount = abs(discount) if discount else cuts
     doc = ExtractedDocument(
@@ -364,6 +368,7 @@ def to_document(data: dict) -> ExtractedDocument:
         line_items=lines, deductions=deductions,
         subtotal=data.get("subtotal"), discount_total=discount, tax_total=data.get("tax_total"),
         other_charges=data.get("fees_total"), trade_in=abs(data["trade_in"]) if data.get("trade_in") else trade,
+        down_payment=abs(data["down_payment"]) if data.get("down_payment") else down,
         total=data.get("total"), offers=_offers(data.get("offers")),
         notes=_clean(data.get("notes")),
         custom_fields=custom.coerce_all(data.get("custom_fields"), "quote"),

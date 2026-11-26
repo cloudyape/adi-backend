@@ -81,6 +81,7 @@ def doc_summary(d: Document, packet: dict | None = None, prog: tuple | None = No
         "email_subject": d.email.subject if d.email else None, "email_sender": d.email.sender if d.email else None,
         "vendor_name": rec.vendor_name if rec else None, "document_number": rec.document_number if rec else None,
         "document_date": rec.document_date if rec else None, "total": rec.total if rec else None,
+        "down_payment": rec.down_payment if rec else None,
         "currency": rec.currency if rec else None,
         "parent_id": d.parent_id, "page_start": d.page_start, "page_end": d.page_end,
         "settings_version": d.settings_version,

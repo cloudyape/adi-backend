@@ -140,6 +140,7 @@ class FinancialRecord(Base):
     margin_amount: Mapped[float | None] = mapped_column(Float)
     margin_percent: Mapped[float | None] = mapped_column(Float)
     trade_in: Mapped[float | None] = mapped_column(Float)
+    down_payment: Mapped[float | None] = mapped_column(Float)
     notes: Mapped[str | None] = mapped_column(Text)
     data: Mapped[dict] = mapped_column(JSONType)  # full ExtractedDocument
     verified: Mapped[bool] = mapped_column(Boolean, default=False)

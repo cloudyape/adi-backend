@@ -58,7 +58,7 @@ def pre_trade_total(doc: ExtractedDocument) -> str | None:
         return None
     after = sum(d.get("amount") or 0 for d in doc.deductions if d.get("kind") in ("trade_in", "down_payment"))
     payoff = sum(d.get("amount") or 0 for d in doc.deductions if d.get("kind") == "payoff")
-    after = after or (doc.trade_in or 0)
+    after = after or (doc.trade_in or 0) + (doc.down_payment or 0)
     if not after:
         return None
     full = doc.subtotal + (doc.tax_total or 0) + (doc.other_charges or 0)

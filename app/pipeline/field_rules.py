@@ -16,6 +16,7 @@ PROMPT_OWNERS = [
     "vendor_name", "vendor_address", "customer", "document_number", "document_date", "item_code", "stock_serial", "options", "quantity",
     "description", "line_items", "discount_total", "customer", "options", "offers", "discount_total", "price", "total",
     "price", "total", "fees", "total", "trade_in", "document_type", "general", "document_type", "total", "subtotal",
+    "down_payment",
     "general", "document_type", "general", "general", "general",
 ]
 tuning.register_prompt(SYSTEM, PROMPT_OWNERS)
@@ -54,6 +55,8 @@ F("shipping", "Shipping", "Totals", patterns=["shipping_label"], ai="number",
   help="US quotes count freight and delivery as fees. Write a rule to make the AI report shipping on its own.")
 F("fees", "Fees", "Totals", "Doc, title, UCC, setup, freight and similar fees.", patterns=["fee"])
 F("trade_in", "Trade-in", "Totals", patterns=["trade_in"])
+F("down_payment", "Down payment", "Totals", "Cash paid up front by the customer. Doesn't change the total.",
+  labels=["Down Payment", "Cash Down", "Deposit", "Customer Cash", "Amount Down"])
 F("round_off", "Round off", "Totals", patterns=["round_off_label"], ai="number")
 F("total", "Grand total", "Totals", patterns=["total_label", "totals_label"])
 # ---- margin ----

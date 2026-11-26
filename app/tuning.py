@@ -50,6 +50,7 @@ class FieldSpec:
     # How the AI reads the field: "yes" = always in its answer format; "<type>" (string/number/date) = added to the
     # answer format only when the field has an AI rule or label words; "no" = the AI doesn't read it.
     ai: str = "yes"
+    labels: tuple[str, ...] = ()  # built-in label words told to the AI
 
 
 @dataclass
@@ -134,8 +135,8 @@ def register_columns(default: dict[str, list[str]]) -> None:
 
 
 def register_field(key: str, label: str, group: str, help: str = "", patterns: list[str] = (), columns: list[str] = (),
-                   ai: str = "yes") -> None:
-    FIELDS[key] = FieldSpec(key, label, group, help, tuple(patterns), tuple(columns), ai)
+                   ai: str = "yes", labels: list[str] = ()) -> None:
+    FIELDS[key] = FieldSpec(key, label, group, help, tuple(patterns), tuple(columns), ai, tuple(labels))
 
 
 def register_prompt(full_prompt: str, owners: list[str]) -> None:
@@ -217,7 +218,7 @@ def custom_fields(level: str | None = None) -> list[dict]:
 
 
 def _default_field_rules() -> dict[str, dict]:
-    out = {k: {"ai_rule": "", "labels": []} for k in FIELDS}
+    out = {k: {"ai_rule": "", "labels": list(f.labels)} for k, f in FIELDS.items()}
     for owner, bullet in zip(PROMPT.owners, PROMPT.bullets):
         if owner != "general":
             r = out[owner]
@@ -329,7 +330,7 @@ def upgrade(data: dict) -> dict:
     full = (data.get("texts") or {}).get("llm_prompt") or ""
     intro, bullets = split_bullets(full)
     owner_of = {b: o for o, b in zip(PROMPT.owners, PROMPT.bullets)}
-    rules = {k: {"ai_rule": "", "labels": []} for k in FIELDS}
+    rules = {k: {"ai_rule": "", "labels": list(f.labels)} for k, f in FIELDS.items()}
     general = []
     for b in bullets:
         o = owner_of.get(b, "general")

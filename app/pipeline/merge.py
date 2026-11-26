@@ -10,7 +10,7 @@ from app.schemas import DocType, ExtractedDocument, LineItem, Party
 SCALARS = [
     "document_number", "document_date", "due_date", "valid_until", "po_number", "currency", "subtotal",
     "discount_total", "cgst", "sgst", "igst", "cess", "tax_total", "shipping", "round_off", "total",
-    "payment_terms", "margin_amount", "margin_percent", "other_charges", "trade_in", "notes",
+    "payment_terms", "margin_amount", "margin_percent", "other_charges", "trade_in", "down_payment", "notes",
 ]
 
 

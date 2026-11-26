@@ -4,6 +4,7 @@ import re
 import pytest
 
 from app import tuning
+from app.pipeline.engines.llm import SYSTEM
 
 ORIGINAL = {
     'fee': ('\\b(doc(?:ument(?:ation)?)?\\.?\\s*fee|doc/setup|title\\s*(?:fee|tax)?|ucc\\b|cit\\b|processing\\s+fee|temp\\s+tag|filing\\s+fee|setup\\s+fee|delivery(?:\\s+charge)?|freight|registration|admin(?:istrative)?\\s+fee|credit\\s+card\\s+fee|[a-z]+\\s+fee)', 34),
@@ -45,6 +46,10 @@ def test_default_patterns_are_the_original_regexes(key):
     assert compiled.pattern == pattern
     assert compiled.flags == flags
 
+# the code's prompt plus the built-in label words (Down payment)
+FULL = SYSTEM + ('\n- Down payment: on these documents it may be labelled "Down Payment", "Cash Down", "Deposit", '
+                 '"Customer Cash", "Amount Down".')
+
 
 def test_default_prompt_series_and_thresholds_unchanged():
     import hashlib
@@ -54,9 +59,9 @@ def test_default_prompt_series_and_thresholds_unchanged():
     from app.pipeline.engines.llm import SYSTEM
 
     d = tuning.defaults()
-    assert tuning.prompt() == SYSTEM  # the rules, split per field, put back together are exactly the code's prompt
+    assert tuning.prompt() == FULL  # the rules, split per field, put back together are exactly the code's prompt
     with tuning.use(d):
-        assert tuning.prompt() == SYSTEM
+        assert tuning.prompt() == FULL
     assert d["mappings"]["series_by_prefix"] == SERIES
     assert d["mappings"]["ktc_series_by_prefix"] == KTC_SERIES
     assert d["thresholds"]["accept_confidence"] == get_settings().accept_confidence
@@ -104,7 +109,7 @@ def test_editing_one_field_rule_changes_only_that_rule_in_place():
     old = data["field_rules"]["document_number"]["ai_rule"]
     data["field_rules"]["document_number"]["ai_rule"] = old + " Ignore 'Deal #' on finance pages."
     with tuning.use(tuning.clean(data)):
-        assert tuning.prompt() == SYSTEM.replace(old, old + " Ignore 'Deal #' on finance pages.")
+        assert tuning.prompt() == FULL.replace(old, old + " Ignore 'Deal #' on finance pages.")
 
 
 def test_settings_saved_in_the_old_one_prompt_format_still_work():
@@ -118,7 +123,7 @@ def test_settings_saved_in_the_old_one_prompt_format_still_work():
     assert up["patterns"]["po_label"] == list(tuning.PATTERNS["po_label"].fragments)
     assert set(up["field_rules"]) == set(tuning.FIELDS) and set(up["columns"]) == set(tuning.COLUMNS)
     with tuning.use(old):
-        assert tuning.prompt() == SYSTEM
+        assert tuning.prompt() == FULL
     assert tuning.clean(old)["field_rules"]["total"]["ai_rule"].startswith("- Cash vs finance")
 
 

@@ -127,6 +127,8 @@ def rows(session: Session, base_url: str, statuses: list[str] | None = None, cos
                 notes.insert(0, f"{qty:g} identical units quoted; totals divided by quantity {qty:g}.")
             if data.get("trade_in"):
                 notes.append(f"Trade-in allowance {data['trade_in']:,.2f}.")
+            if data.get("down_payment"):
+                notes.append(f"Down payment {data['down_payment']:,.2f}.")
             out.append({
                 "Quote Date": date.fromisoformat(data["document_date"]) if data.get("document_date") else None,
                 "Series": ktc_series(model), "Model": model,

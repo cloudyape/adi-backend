@@ -363,7 +363,7 @@ def _upsert_record(session: Session, doc: Document, data: ExtractedDocument, *, 
     rec.doc_type = data.document_type.value if data.document_type != DocType.OTHER else (doc.doc_type or "other")
     for f in ("document_number", "document_date", "due_date", "valid_until", "po_number", "subtotal",
               "discount_total", "cgst", "sgst", "igst", "tax_total", "total", "payment_terms",
-              "margin_amount", "margin_percent", "trade_in", "notes"):
+              "margin_amount", "margin_percent", "trade_in", "down_payment", "notes"):
         setattr(rec, f, getattr(data, f))
     rec.currency = (data.currency or "")[:3] or None
     rec.vendor_name, rec.vendor_gstin = data.vendor.name, (data.vendor.gstin or "")[:15] or None

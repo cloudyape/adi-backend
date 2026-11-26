@@ -107,3 +107,17 @@ def test_dealer_system_footer_and_prefixed_number_keep_two_pages_together():
           "Equipment $36957.00\\nTotal Tax $2217.42\\nTotal $39174.42\\n1/6/2026 3:20:47 PM Invoice: QU1006640-01 2/2")
     assert [(s.start, s.end) for s in split.segment([p1, p2])] == [(1, 2)]
     assert split._marker("Date 1/6/2026") is None and split._marker("Bucket teeth 1/2") is None
+
+
+def test_down_payment_read_from_answer_or_deductions():
+    from app.pipeline.engines.llm import to_document
+    base = {"document_kind": "quote", "machines": [{"model": "L3901", "base_price": 30000}], "subtotal": 30000, "total": 31800}
+    assert to_document({**base, "down_payment": -5000}).down_payment == 5000
+    d = to_document({**base, "deductions": [{"label": "Cash Down", "amount": 2500, "kind": "down_payment"}]})
+    assert d.down_payment == 2500 and d.total == 31800
+
+
+def test_down_payment_has_default_rule_and_label_words():
+    from app import tuning
+    r = tuning.defaults()["field_rules"]["down_payment"]
+    assert "down_payment =" in r["ai_rule"] and "Cash Down" in r["labels"]
