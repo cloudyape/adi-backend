@@ -181,4 +181,19 @@ def diff(a: dict, b: dict) -> list[dict]:
     if ra != rb:
         out_.append({"group": "rejection_reasons", "key": "rejection_reasons", "label": "Rejection reasons", "kind": "list",
                      "added": [x for x in rb if x not in ra], "removed": [x for x in ra if x not in rb]})
+    va, vb = a.get("validations") or {}, b.get("validations") or {}
+    state = lambda c: ("on" if c.get("enabled", True) else "off") + f", {c.get('severity')}"  # noqa: E731
+    for c in schema["checks"]:
+        ca, cb = (va.get("checks") or {}).get(c["key"]) or {}, (vb.get("checks") or {}).get(c["key"]) or {}
+        if ca and cb and state(ca) != state(cb):
+            out_.append({"group": "validations", "key": c["key"], "label": f"Check: {c['label']}", "kind": "value",
+                         "before": state(ca), "after": state(cb)})
+    fa = {f["key"]: f for f in va.get("formulas") or []}
+    fb = {f["key"]: f for f in vb.get("formulas") or []}
+    shown = lambda f: f"{f['label']}: {f['formula']} ({'on' if f.get('enabled', True) else 'off'}, {f['severity']})"  # noqa: E731
+    gone = [shown(f) for k, f in fa.items() if k not in fb or fb[k] != f]
+    new = [shown(f) for k, f in fb.items() if k not in fa or fa[k] != f]
+    if gone or new:
+        out_.append({"group": "validations", "key": "formulas", "label": "Formula checks", "kind": "list",
+                     "added": new, "removed": gone})
     return out_

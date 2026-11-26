@@ -139,6 +139,52 @@ def register_field(key: str, label: str, group: str, help: str = "", patterns: l
     FIELDS[key] = FieldSpec(key, label, group, help, tuple(patterns), tuple(columns), ai, tuple(labels))
 
 
+@dataclass(frozen=True)
+class CheckSpec:
+    key: str
+    label: str
+    group: str
+    severity: str  # critical | error | warning, or "auto" (decided per document by the check itself)
+    help: str = ""
+
+    @property
+    def severities(self) -> tuple[str, ...]:
+        return ("auto", *SEVERITIES) if self.severity == "auto" else SEVERITIES
+
+
+SEVERITIES = ("critical", "error", "warning")
+CHECKS: dict[str, CheckSpec] = {}  # built-in checks written in code: they can be switched off or given another severity
+FORMULAS: list[dict] = []  # built-in checks written as formulas (app.pipeline.formulas): editable like any other
+
+
+def register_check(key: str, label: str, group: str, severity: str, help: str = "") -> None:
+    CHECKS[key] = CheckSpec(key, label, group, severity, help)
+
+
+def register_formula(key: str, label: str, formula: str, severity: str, help: str = "") -> None:
+    FORMULAS[:] = [f for f in FORMULAS if f["key"] != key] + [
+        {"key": key, "label": label, "formula": formula, "severity": severity, "help": help, "enabled": True}]
+
+
+def _default_validations() -> dict:
+    return {"checks": {k: {"enabled": True, "severity": c.severity} for k, c in CHECKS.items()},
+            "formulas": [dict(f) for f in FORMULAS]}
+
+
+def check_setting(key: str) -> tuple[bool, str]:
+    """(switched on, severity) of a built-in check in the current settings."""
+    c = ((_data().get("validations") or {}).get("checks") or {}).get(key)
+    if c is None:
+        return True, CHECKS[key].severity
+    spec = CHECKS[key]
+    return bool(c.get("enabled", True)), c.get("severity") if c.get("severity") in spec.severities else spec.severity
+
+
+def formula_checks() -> list[dict]:
+    v = _data().get("validations")
+    return [dict(f) for f in (FORMULAS if v is None else v.get("formulas") or [])]
+
+
 def register_prompt(full_prompt: str, owners: list[str]) -> None:
     """Split the AI prompt into its intro and its rules ("- ..." bullets); `owners` says which field each rule is for."""
     intro, bullets = split_bullets(full_prompt)
@@ -314,6 +360,7 @@ def defaults() -> dict:
         "custom_fields": [],
         "thresholds": {k: getattr(s, k) for k in THRESHOLDS},
         "rejection_reasons": list(DEFAULT_REJECTION_REASONS),
+        "validations": _default_validations(),
         "builtin": builtin(),
     }
 
@@ -349,7 +396,8 @@ def upgrade(data: dict) -> dict:
 
 def builtin() -> dict:
     """The built-in AI rules as written in code now. Each saved version keeps the snapshot from when it was saved."""
-    return {"field_rules": {k: v["ai_rule"] for k, v in _default_field_rules().items()}, "llm_prompt": _default_general()}
+    return {"field_rules": {k: v["ai_rule"] for k, v in _default_field_rules().items()}, "llm_prompt": _default_general(),
+            "formulas": {f["key"]: f["formula"] for f in FORMULAS}}
 
 
 def follow_builtin(data: dict) -> dict:
@@ -366,7 +414,16 @@ def follow_builtin(data: dict) -> dict:
     texts = dict(data.get("texts") or {})
     if (texts.get("llm_prompt") or "").strip() == (base.get("llm_prompt") or "").strip():
         texts["llm_prompt"] = now["llm_prompt"]
-    return {**data, "field_rules": rules, "texts": texts, "builtin": now}
+    out = {**data, "field_rules": rules, "texts": texts, "builtin": now}
+    if data.get("validations") and "formulas" in base:  # unedited built-in formulas follow the code too
+        forms = []
+        for f in data["validations"].get("formulas") or []:
+            k = f.get("key")
+            if k in now["formulas"] and (f.get("formula") or "").strip() == (base["formulas"].get(k) or "").strip():
+                f = {**f, "formula": now["formulas"][k]}
+            forms.append(f)
+        out["validations"] = {**data["validations"], "formulas": forms}
+    return out
 
 
 def _fill_missing(data: dict) -> dict:
@@ -374,9 +431,15 @@ def _fill_missing(data: dict) -> dict:
     missing_patterns = [k for k in PATTERNS if k not in (data.get("patterns") or {})]
     missing_columns = [k for k in COLUMNS if k not in (data.get("columns") or {})] if "columns" in data else []
     missing_rules = [k for k in FIELDS if k not in (data.get("field_rules") or {})] if "field_rules" in data else []
-    if not (missing_patterns or missing_columns or missing_rules):
+    val = data.get("validations")
+    missing_checks = val is None or any(k not in (val.get("checks") or {}) for k in CHECKS)
+    if not (missing_patterns or missing_columns or missing_rules or missing_checks):
         return data
     out = dict(data)
+    if val is None:
+        out["validations"] = _default_validations()
+    elif missing_checks:
+        out["validations"] = {**val, "checks": {**_default_validations()["checks"], **(val.get("checks") or {})}}
     out["patterns"] = {**(data.get("patterns") or {}), **{k: list(PATTERNS[k].fragments) for k in missing_patterns}}
     if missing_columns:
         out["columns"] = {**data["columns"], **{k: list(COLUMNS[k]) for k in missing_columns}}
@@ -399,7 +462,17 @@ def schema() -> dict:
         "mappings": [{"key": k, "label": v[0], "help": v[1]} for k, v in MAPPINGS.items()],
         "thresholds": [{"key": k, "label": v[0], "help": v[1], "type": v[2].__name__} for k, v in THRESHOLDS.items()],
         "custom_types": list(CUSTOM_TYPES),
+        "checks": [{"key": c.key, "label": c.label, "group": c.group, "help": c.help, "severities": list(c.severities)}
+                   for c in CHECKS.values()],
+        "severities": list(SEVERITIES),
+        "variables": [{"key": k, "label": v} for k, v in _variables().items()],
     }
+
+
+def _variables() -> dict[str, str]:
+    from app.pipeline.formulas import VARIABLES
+
+    return VARIABLES
 
 
 def _slug(label: str) -> str:
@@ -481,7 +554,39 @@ def clean(data: dict) -> dict:
         out["thresholds"][k] = v
     reasons = [r.strip() for r in data.get("rejection_reasons") or [] if isinstance(r, str) and r.strip()]
     out["rejection_reasons"] = list(dict.fromkeys(reasons)) or list(DEFAULT_REJECTION_REASONS)
+    out["validations"] = _clean_validations(data.get("validations") or base["validations"], problems)
     if problems:
         raise ValueError("; ".join(problems))
     out["builtin"] = builtin()  # the built-in rules this version was saved against (see follow_builtin)
     return out
+
+
+def _clean_validations(v: dict, problems: list[str]) -> dict:
+    from app.pipeline.formulas import parse_any
+
+    checks = {}
+    for k, c in CHECKS.items():
+        got = (v.get("checks") or {}).get(k) or {}
+        sev = got.get("severity") if got.get("severity") in c.severities else c.severity
+        checks[k] = {"enabled": bool(got.get("enabled", True)), "severity": sev}
+    forms, seen = [], set(CHECKS)
+    for f in v.get("formulas") or []:
+        label = (f.get("label") or "").strip()
+        text = " ".join((f.get("formula") or "").split())
+        if not label and not text:
+            continue
+        if not label:
+            problems.append(f"Check '{text}' needs a name")
+            continue
+        try:
+            parse_any(text)
+        except ValueError as exc:
+            problems.append(f"Check '{label}': {exc}")
+        key = _slug(f.get("key") or label)
+        while key in seen:
+            key = f"{key}_2"
+        seen.add(key)
+        forms.append({"key": key, "label": label, "formula": text,
+                      "severity": f.get("severity") if f.get("severity") in SEVERITIES else "error",
+                      "help": (f.get("help") or "").strip(), "enabled": bool(f.get("enabled", True))})
+    return {"checks": checks, "formulas": forms}

@@ -121,3 +121,13 @@ def test_down_payment_has_default_rule_and_label_words():
     from app import tuning
     r = tuning.defaults()["field_rules"]["down_payment"]
     assert "down_payment =" in r["ai_rule"] and "Cash Down" in r["labels"]
+
+
+def test_total_after_discount_and_down_payment_passes_the_total_check():
+    from app.pipeline.validation import validate
+    from app.schemas import ExtractedDocument, LineItem
+    doc = ExtractedDocument(document_type="quotation", line_items=[LineItem(description="L3901", amount=30000)],
+                            subtotal=30000, tax_total=1800, discount_total=2000, down_payment=5000, total=24800)
+    assert not [i for i in validate(doc).issues if i.code == "total_mismatch"]
+    doc.total = 23800
+    assert any(i.code == "total_mismatch" and "down payment 5,000.00" in i.message for i in validate(doc).issues)
