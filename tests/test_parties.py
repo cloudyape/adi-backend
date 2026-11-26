@@ -48,3 +48,43 @@ def test_known_dealer_phone_does_not_undo_the_swap():
     known = [dealer_registry.KnownDealer(name="Sample Tractor Co., Inc", phones=["7065550100"])]
     dealer_registry.apply(d, known, FREIGHT)
     assert d.vendor.name == "Ridge Freight Inc."
+
+
+def test_serial_and_stock_are_read_when_one_machine_is_quoted():
+    from app.pipeline.parties import fill_identifiers
+    from app.schemas import LineItem
+    d = ExtractedDocument(line_items=[LineItem(model="KX040-4R3A", base_price=60000)])
+    notes = fill_identifiers(d, "KX040-4R3A Excavator\nStock #: KX1725   S/N: KBCDZ26MCN1234567\nwww.sampletractor.com  www.kubotausa.com")
+    li = d.line_items[0]
+    assert (li.stock_number, li.serial_number) == ("KX1725", "KBCDZ26MCN1234567") and len(notes) == 2
+    assert d.vendor.website == "www.sampletractor.com"
+
+
+def test_serial_is_not_guessed_with_two_machines():
+    from app.pipeline.parties import fill_identifiers
+    from app.schemas import LineItem
+    d = ExtractedDocument(line_items=[LineItem(model="KX040-4R3A", base_price=1), LineItem(model="SVL75-3", base_price=1)])
+    fill_identifiers(d, "S/N 11111111")
+    assert all(li.serial_number is None for li in d.line_items)
+
+
+def test_dealer_and_customer_contacts_are_mapped():
+    from app.pipeline.engines.llm import to_document
+    doc = to_document({"document_kind": "quote",
+                       "dealer": {"name": "Sample Tractor", "address": "1 Main St, Town, GA 30000", "phone": "706-555-0100",
+                                  "email": "sales@sample.com", "website": "www.sample.com", "state": "GA"},
+                       "customer": {"name": "Sample Farms", "address": None, "phone": "706-555-0199", "email": None,
+                                    "website": None, "state": "ga"}, "machines": []})
+    assert doc.vendor.website == "www.sample.com" and doc.vendor.state == "GA" and doc.buyer.phone == "706-555-0199"
+    assert doc.buyer.state == "GA"
+
+
+def test_unedited_saved_rules_follow_the_code_and_edited_ones_stay():
+    from app import tuning
+    saved = tuning.defaults()
+    saved["builtin"]["field_rules"]["vendor_address"] = ""  # saved back when the rule was blank
+    saved["field_rules"]["vendor_address"]["ai_rule"] = ""
+    saved["field_rules"]["total"]["ai_rule"] = "- my own total rule"
+    out = tuning.upgrade(saved)
+    assert out["field_rules"]["vendor_address"]["ai_rule"].startswith("- dealer.address")
+    assert out["field_rules"]["total"]["ai_rule"] == "- my own total rule"

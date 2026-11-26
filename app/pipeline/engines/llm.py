@@ -46,7 +46,7 @@ def _obj(props: dict) -> dict:
 
 
 PARTY = _obj({"name": _n("string"), "address": _n("string"), "state": _n("string"), "phone": _n("string"),
-              "email": _n("string")})
+              "email": _n("string"), "website": _n("string")})
 DEDUCTION_KINDS = ["discount", "rebate", "cash_discount", "promo", "trade_in", "down_payment", "payoff", "other"]
 DEDUCTION = _obj({"label": {"type": "string"}, "amount": {"type": "number"},
                   "kind": {"type": "string", "enum": DEDUCTION_KINDS}})
@@ -91,6 +91,10 @@ interleaved. Page images may be attached for scans and handwriting; when text an
 
 Return JSON matching the schema. Rules:
 - dealer = the selling dealership from the letterhead (not Kubota, not the customer, not a finance company).
+- dealer.address = the dealer's full street address from the letterhead or footer (street, city, state, ZIP) on one
+  line; dealer.phone, dealer.email and dealer.website = the dealer's phone number, email and website (www..., .com)
+  as printed, from the letterhead, footer or salesperson block. A salesperson's direct phone/email counts when no
+  dealership one is printed. dealer.state = the two-letter state of that address. null when not printed.
 - The party under "Bill To", "Billed To", "Sold To", "Invoice To", "Customer" or "Purchaser" is ALWAYS the customer,
   even when it is a dealership. dealer = the company that issued the document (letterhead/logo, "Remit To",
   "Make checks payable to"). E.g. a freight carrier's invoice billed to J & B Tractor: dealer = the carrier,
@@ -104,7 +108,7 @@ Return JSON matching the schema. Rules:
   (e.g. KX040-4R3A, SVL75-3HW, L3902DT). series = the family if printed. base_price = what the customer pays for
   the unit before options: when a line shows list/MSRP and a discounted price, list_price = list, base_price = discounted.
 - stock_number = the dealer's stock / unit number for that machine (Stock #, Stock Number, Dealer Stock #, Unit #);
-  serial_number = the machine's serial number / PIN / VIN. Both exactly as printed, null when not printed.
+  serial_number = the machine's serial number (Serial #, Serial No., S/N, SN, PIN, VIN). Both exactly as printed, null when not printed.
 - options = attachments/implements/options with their own line and price (customer price, not list). Include
   zero-priced lines ($0.00, "N/C", "included") with price 0: they are part of the quote. Do not repeat the machine
   itself as an option, and never put a discount, rebate, trade-in, tax or fee in options.
@@ -123,7 +127,9 @@ Return JSON matching the schema. Rules:
   promo or program codes (DSB-..., Q2 promo) -> "promo"; trade-in allowance -> "trade_in";
   cash down, down payment, deposit -> "down_payment" (a payment, not a price cut); loan payoff -> "payoff".
   Amounts printed as (1,000.00), -1,000.00 or $-1,000 are reductions. "Total Cash Price" is a TOTAL, not a deduction.
-- customer.state = the two-letter state of the customer's address.
+- customer.state = the two-letter state of the customer's address. customer.address = the customer's full
+  address on one line; customer.phone, customer.email and customer.website as printed for the customer (Cell,
+  Home, Work phone; E-mail). Never copy the dealer's contact details into the customer, or the other way round.
 - Features or attachments listed under a machine WITHOUT their own price, printed or handwritten (e.g. "Open station",
   "18\" bucket", "Hyd thumb", "Quick coupler", "4 way angle blade"), are options with price 0, one per item, in the
   order written. Keep the machine description to the machine itself.
@@ -301,6 +307,13 @@ def _name(s: str | None) -> str | None:
     return _clean(re.sub(r"\s*\n\s*", " ", s))
 
 
+def _party(p: dict) -> Party:
+    state = _clean(p.get("state"))
+    return Party(name=_name(p.get("name")), address=_clean(p.get("address")), phone=_clean(p.get("phone")),
+                 email=_clean(p.get("email")), website=_clean(p.get("website")),
+                 state=state.upper() if state and len(state) == 2 else None)
+
+
 def _offers(raw: list | None) -> list[dict]:
     out = []
     for o in raw or []:
@@ -335,16 +348,14 @@ def to_document(data: dict) -> ExtractedDocument:
     trade = round(sum(x["amount"] for x in deductions if x["kind"] == "trade_in"), 2) or None
     discount = data.get("discount_total")
     discount = abs(discount) if discount else cuts
-    state = (_clean(c.get("state")) or "").upper()[:2] or None
     doc = ExtractedDocument(
         document_type=KIND_TO_TYPE.get(kind, DocType.OTHER),
         document_number=_clean(data.get("document_number")),
         document_date=parse_date(data.get("document_date"), dayfirst=False),
         valid_until=parse_date(data.get("valid_until"), dayfirst=False),
         currency=_clean(data.get("currency")) or "USD",
-        vendor=Party(name=_name(d.get("name")), address=_clean(d.get("address")), phone=_clean(d.get("phone")), email=_clean(d.get("email"))),
-        buyer=Party(name=_name(c.get("name")), address=_clean(c.get("address")), phone=_clean(c.get("phone")),
-                    email=_clean(c.get("email")), state=state),
+        vendor=_party(d),
+        buyer=_party(c),
         line_items=lines, deductions=deductions,
         subtotal=data.get("subtotal"), discount_total=discount, tax_total=data.get("tax_total"),
         other_charges=data.get("fees_total"), trade_in=abs(data["trade_in"]) if data.get("trade_in") else trade,

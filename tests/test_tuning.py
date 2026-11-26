@@ -51,10 +51,12 @@ def test_default_prompt_series_and_thresholds_unchanged():
 
     from app.config import get_settings
 
+    from app.pipeline.engines.llm import SYSTEM
+
     d = tuning.defaults()
-    assert hashlib.sha256(tuning.prompt().encode()).hexdigest() == PROMPT_SHA256
+    assert tuning.prompt() == SYSTEM  # the rules, split per field, put back together are exactly the code's prompt
     with tuning.use(d):
-        assert hashlib.sha256(tuning.prompt().encode()).hexdigest() == PROMPT_SHA256
+        assert tuning.prompt() == SYSTEM
     assert d["mappings"]["series_by_prefix"] == SERIES
     assert d["mappings"]["ktc_series_by_prefix"] == KTC_SERIES
     assert d["thresholds"]["accept_confidence"] == get_settings().accept_confidence

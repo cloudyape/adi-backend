@@ -42,3 +42,37 @@ def fix_bill_to(doc: ExtractedDocument, text: str) -> str | None:
     doc.buyer.state = None
     return f"'{before}' is printed under Bill To, so it is the buyer" + (
         f"; vendor is '{doc.vendor.name}'" if doc.vendor.name else "; vendor not found")
+
+
+SERIAL_NO = re.compile(r"(?:\bS\s*/\s*N\b|\bSN\b(?=\s*[:#])|\bserial\s*(?:#|no\.?|number)?)\s*[:#.]?\s*([A-Z0-9][A-Z0-9-]{4,})", re.I)
+STOCK_NO = re.compile(r"\b(?:stock|unit)\s*(?:#|no\.?|number)\s*[:#.]?\s*([A-Z0-9][A-Z0-9-]{2,})", re.I)
+WEBSITE = re.compile(r"\b(?:https?://)?(www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+)\b", re.I)
+NOT_A_VALUE = {"NUMBER", "STOCK", "SERIAL", "MODEL", "DESCRIPTION", "PRICE"}
+
+
+def _one(pattern: re.Pattern, text: str) -> str | None:
+    found = {m.group(1).upper().strip("-") for m in pattern.finditer(text or "")} - NOT_A_VALUE
+    found = {v for v in found if re.search(r"\d", v)}  # a serial / stock number has digits
+    return found.pop() if len(found) == 1 else None
+
+
+def fill_identifiers(doc: ExtractedDocument, text: str) -> list[str]:
+    """Stock #, serial number (S/N) and dealer website the extractor missed, when the page prints exactly one.
+    Stock and serial go on the machine only when the quote has a single machine line, so they can't land on the
+    wrong unit."""
+    notes = []
+    machines = [li for li in doc.line_items if li.model or li.base_price is not None]
+    if len(machines) == 1:
+        m = machines[0]
+        if not m.serial_number and (v := _one(SERIAL_NO, text)):
+            m.serial_number = v
+            notes.append(f"serial number {v} read from the page")
+        if not m.stock_number and (v := _one(STOCK_NO, text)) and v != m.serial_number:
+            m.stock_number = v
+            notes.append(f"stock number {v} read from the page")
+    if not doc.vendor.website:
+        sites = {m.group(1).lower() for m in WEBSITE.finditer(text or "")}
+        sites = {s for s in sites if "kubota" not in s}  # the brand's site, not the dealer's
+        if len(sites) == 1:
+            doc.vendor.website = sites.pop()
+    return notes

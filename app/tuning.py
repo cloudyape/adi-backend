@@ -313,6 +313,7 @@ def defaults() -> dict:
         "custom_fields": [],
         "thresholds": {k: getattr(s, k) for k in THRESHOLDS},
         "rejection_reasons": list(DEFAULT_REJECTION_REASONS),
+        "builtin": builtin(),
     }
 
 
@@ -324,7 +325,7 @@ def upgrade(data: dict) -> dict:
     _ensure_registered()
     data = _fill_missing(data)
     if data.get("format", 1) >= FORMAT:
-        return data
+        return follow_builtin(data)
     full = (data.get("texts") or {}).get("llm_prompt") or ""
     intro, bullets = split_bullets(full)
     owner_of = {b: o for o, b in zip(PROMPT.owners, PROMPT.bullets)}
@@ -342,7 +343,29 @@ def upgrade(data: dict) -> dict:
     out.setdefault("columns", {k: list(v) for k, v in COLUMNS.items()})
     out.setdefault("custom_fields", [])
     out["format"] = FORMAT
-    return out
+    return follow_builtin(out)
+
+
+def builtin() -> dict:
+    """The built-in AI rules as written in code now. Each saved version keeps the snapshot from when it was saved."""
+    return {"field_rules": {k: v["ai_rule"] for k, v in _default_field_rules().items()}, "llm_prompt": _default_general()}
+
+
+def follow_builtin(data: dict) -> dict:
+    """A rule nobody edited (still equal to the built-in text of its time) follows the code's current rule, so
+    prompt fixes shipped in code reach every saved version. Rules someone edited are kept as they are."""
+    base = data.get("builtin")
+    if not base:
+        return data
+    now = builtin()
+    rules = dict(data.get("field_rules") or {})
+    for k, r in rules.items():
+        if k in now["field_rules"] and ((r or {}).get("ai_rule") or "").strip() == (base["field_rules"].get(k) or "").strip():
+            rules[k] = {**(r or {}), "ai_rule": now["field_rules"][k]}
+    texts = dict(data.get("texts") or {})
+    if (texts.get("llm_prompt") or "").strip() == (base.get("llm_prompt") or "").strip():
+        texts["llm_prompt"] = now["llm_prompt"]
+    return {**data, "field_rules": rules, "texts": texts, "builtin": now}
 
 
 def _fill_missing(data: dict) -> dict:
@@ -459,4 +482,5 @@ def clean(data: dict) -> dict:
     out["rejection_reasons"] = list(dict.fromkeys(reasons)) or list(DEFAULT_REJECTION_REASONS)
     if problems:
         raise ValueError("; ".join(problems))
+    out["builtin"] = builtin()  # the built-in rules this version was saved against (see follow_builtin)
     return out

@@ -81,7 +81,7 @@ def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
 
     # ---- completeness ----
     check(doc.document_type in FINANCIAL_TYPES, "document_type", "not_financial", f"type is '{doc.document_type}'", "critical")
-    check(bool(doc.vendor.name), "vendor.name", "missing", "vendor name missing", "critical")
+    check(bool(doc.vendor.name), "vendor.name", "missing", "dealer name missing", "critical")
     check(doc.total is not None, "total", "missing", "grand total missing", "critical")
     # US dealer paperwork often has no number at all (Nash-style invoices, sales orders): a reviewer can't invent one
     number_sev = "warning" if doc.document_type == DocType.QUOTATION or (doc.currency or "").upper() == "USD" else "error"
@@ -103,9 +103,9 @@ def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
             check(date.fromisoformat(doc.due_date) >= d, "due_date", "before_issue", "due date is before document date", "error")
     if doc.vendor.name:
         vn = doc.vendor.name.strip().lower()
-        check(vn != (doc.buyer.name or "").strip().lower(), "vendor.name", "same_as_buyer", "vendor name equals buyer name", "critical")
+        check(vn != (doc.buyer.name or "").strip().lower(), "vendor.name", "same_as_buyer", "dealer name equals customer name", "critical")
         check(sum(h in vn for h in ("description", "qty", "rate", "amount", "price")) < 2, "vendor.name", "looks_like_header",
-              f"vendor name '{doc.vendor.name}' looks like a table header", "critical")
+              f"dealer name '{doc.vendor.name}' looks like a table header", "critical")
         check(bool(re.search(r"[a-z]{3}", vn)) and not re.search(r"\d{1,2}/\d{1,2}/\d{2,4}|\bdate\b|:\s*\d", vn)
               and not re.match(r"^[\W\d]", vn) and len(vn) <= 70, "vendor.name", "not_a_name",
               f"dealer name '{doc.vendor.name}' doesn't look like a company name", "critical")
@@ -113,7 +113,7 @@ def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
               or bool(re.search(r"\b(inc|llc|co|company|equipment|tractors?|sales|supply)\b", vn)), "vendor.name",
               "looks_like_spec", f"dealer name '{doc.vendor.name}' looks like equipment text", "critical")
         check(not re.search(r"(quoted\s+by|^\s*for\s*:|ship\s+to|bill\s+to|remit|^\s*page\b|^\s*www\.|@|prepared\s+by)", vn),
-              "vendor.name", "looks_like_label", f"vendor name '{doc.vendor.name}' looks like a label, not a company", "critical")
+              "vendor.name", "looks_like_label", f"dealer name '{doc.vendor.name}' looks like a label, not a company", "critical")
     for party in ("vendor", "buyer"):
         g = getattr(doc, party).gstin
         if g:

@@ -59,7 +59,7 @@ def test_scanned_without_ocr_or_azure_goes_to_review_then_human_corrects(client,
     assert d["id"] in [x["id"] for x in client.get("/api/review-queue").json()["items"]]
 
     r = client.post(f"/api/documents/{d['id']}/review", json={"action": "approve", "data": {"document_type": "invoice"}})
-    assert r.status_code == 400 and "vendor name missing" in r.json()["detail"]
+    assert r.status_code == 400 and "dealer name missing" in r.json()["detail"]
 
     corrected = {
         "document_type": "invoice", "document_number": "SIS/2025-26/0142", "document_date": "2025-08-14",

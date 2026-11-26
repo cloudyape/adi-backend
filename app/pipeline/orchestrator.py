@@ -23,7 +23,7 @@ from app.pipeline.engines.llm import AzureOpenAIEngine
 from app.pipeline.engines.rules import LocalOcrRulesEngine, RulesEngine
 from app.pipeline import dealers as dealer_registry
 from app.pipeline.address import customer_state, has_options_section
-from app.pipeline.parties import fix_bill_to
+from app.pipeline.parties import fill_identifiers, fix_bill_to
 from app.pipeline.engines.us_quote import is_us
 from app.pipeline import custom
 from app.pipeline.derive import derive
@@ -203,11 +203,24 @@ class Orchestrator:
         if not problems and check.engine == AzureOpenAIEngine.name:
             # Both reads agree on the numbers. The rules often read the dealer from a web address or glued
             # letterhead text ("Rjvequipment"); the LLM reads the printed name, so its spelling wins.
-            mine, theirs = best.result.document.vendor, check.result.document.vendor
-            if theirs.name and theirs.name != mine.name and (not mine.name or " " not in mine.name.strip()
-                                                             or _squash(mine.name) == _squash(theirs.name)):
-                best.result.warnings.append(f"dealer name '{mine.name}' read as '{theirs.name}' by the second read")
-                mine.name = theirs.name
+            # The same goes for the customer and both parties' address, phone, email and website: the rules
+            # glue the customer's name onto the dealer's ("STEVEN ROGER KEEBLE BESHEARS TRACTOR") or miss them.
+            doc, other = best.result.document, check.result.document
+            for role, title in (("vendor", "dealer"), ("buyer", "customer")):
+                mine, theirs = getattr(doc, role), getattr(other, role)
+                if mine.name and theirs.name and theirs.name != mine.name:
+                    best.result.warnings.append(f"{title} name '{mine.name}' read as '{theirs.name}' by the second read")
+                merged = theirs.model_copy() if theirs.name else mine.model_copy()
+                for f in type(mine).model_fields:  # keep what only the first read found
+                    if getattr(merged, f) in (None, "") and getattr(mine, f) not in (None, ""):
+                        setattr(merged, f, getattr(mine, f))
+                setattr(doc, role, merged)
+            machines = [li for li in doc.line_items if li.model]
+            theirs_m = [li for li in other.line_items if li.model]
+            if len(machines) == 1 and len(theirs_m) == 1:
+                for f in ("stock_number", "serial_number"):
+                    if not getattr(machines[0], f) and getattr(theirs_m[0], f):
+                        setattr(machines[0], f, getattr(theirs_m[0], f))
         if problems:
             outcome.accepted = False
             best.validation.passed = False
@@ -225,6 +238,7 @@ class Orchestrator:
                 result.document.document_type = doc_type
             if note := fix_bill_to(result.document, ctx.cache.get("azure_text") or ctx.text):
                 result.warnings.append(note)
+            result.warnings.extend(fill_identifiers(result.document, ctx.cache.get("azure_text") or ctx.text))
             if ctx.cache.get("dealers"):  # known-dealer list: fix logo / OCR-mangled dealer names
                 first = ctx.cache.get("azure_text") or (ctx.pages[0].text if ctx.pages else "")
                 if note := dealer_registry.apply(result.document, ctx.cache["dealers"], first):

@@ -47,6 +47,7 @@ class Party(BaseModel):
     email: str | None = None
     phone: str | None = None
     state: str | None = Field(None, description="Two-letter US state of the address")
+    website: str | None = None
 
 
 class OptionItem(BaseModel):

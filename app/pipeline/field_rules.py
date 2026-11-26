@@ -13,7 +13,7 @@ from app.pipeline.engines.llm import SYSTEM
 
 # Which field each rule of the prompt (in order) is about. "general" = applies to the whole document.
 PROMPT_OWNERS = [
-    "vendor_name", "customer", "document_number", "document_date", "item_code", "stock_serial", "options", "quantity",
+    "vendor_name", "vendor_address", "customer", "document_number", "document_date", "item_code", "stock_serial", "options", "quantity",
     "description", "line_items", "discount_total", "customer", "options", "offers", "discount_total", "price", "total",
     "price", "total", "fees", "total", "trade_in", "document_type", "general", "document_type", "total", "subtotal",
     "general", "document_type", "general", "general", "general",
@@ -33,8 +33,8 @@ F("valid_until", "Valid until", "Quote header", patterns=["valid_until_label"])
 F("po_number", "PO number", "Quote header", patterns=["po_label"], ai="string")
 # ---- parties ----
 F("vendor_name", "Dealer name", "Dealer", "Known dealers (Price files → dealers) also fix logos and misspellings.")
-F("vendor_address", "Dealer address", "Dealer")
-F("customer", "Customer", "Customer", "Name, address and state of the customer.", patterns=["customer_label", "customer_line"])
+F("vendor_address", "Dealer address", "Dealer", "Address, phone, email and website of the dealer.")
+F("customer", "Customer", "Customer", "Name, address, state, phone, email and website of the customer.", patterns=["customer_label", "customer_line"])
 # ---- quote lines ----
 F("line_items", "Whole item table", "Quote lines", "How to read the table of machines and options as a whole.")
 F("item_code", "Item code / model", "Quote lines", columns=["model", "series"])

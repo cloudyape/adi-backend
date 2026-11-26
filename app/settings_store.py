@@ -13,6 +13,7 @@ from app.models import SettingsVersion
 
 def ensure_seeded(session: Session) -> SettingsVersion:
     """Version 1 = the built-in defaults, active, the first time the app starts."""
+    _snapshot_old_versions(session)
     current = session.scalar(select(SettingsVersion).where(SettingsVersion.active.is_(True)))
     if current is not None:
         return current
@@ -26,6 +27,25 @@ def ensure_seeded(session: Session) -> SettingsVersion:
     session.add(v)
     session.commit()
     return v
+
+
+def _snapshot_old_versions(session: Session) -> None:
+    """Versions saved before rules followed the code have no built-in snapshot. Until now every version copied its
+    unedited rules from version 1, so version 1's rules are the built-in text they were saved against."""
+    try:
+        versions = session.scalars(select(SettingsVersion).order_by(SettingsVersion.version)).all()
+    except (OperationalError, ProgrammingError):
+        session.rollback()
+        return
+    old = [v for v in versions if v.data and "builtin" not in v.data]
+    if not old:
+        return
+    first = tuning.upgrade(versions[0].data)
+    snap = {"field_rules": {k: (r or {}).get("ai_rule") or "" for k, r in (first.get("field_rules") or {}).items()},
+            "llm_prompt": (first.get("texts") or {}).get("llm_prompt") or ""}
+    for v in old:
+        v.data = {**v.data, "builtin": snap}
+    session.commit()
 
 
 def active(session: Session) -> SettingsVersion | None:
