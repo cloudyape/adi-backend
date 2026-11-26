@@ -75,6 +75,12 @@ JUNK_OPTION = re.compile(r"^\s*(\d+\s+)?(serial(\s*(no\.?|number|#))?|s/?n|stock
                          r"qty|item|description|price|amount|n/?a)\s*[:#]?\s*[A-Z0-9-]*\s*$|^[\W\d\s]*$", re.I)
 
 
+def _same_option(o: OptionItem, name: str, price: float | None) -> bool:
+    """'36" Low Profile Tooth Bucket' and 'AP-CL136LT 36" Low Profile Tooth Bucket' at the same price."""
+    a, b = (re.sub(r"[^a-z0-9]", "", (x or "").lower()) for x in (o.name, name))
+    return bool(a and b) and o.price == price and (a in b or b in a)
+
+
 def tidy_items(doc: ExtractedDocument) -> list[str]:
     """Every quote line ends up in one place: machines are line items; attachments, options, warranties and
     $0 lines are options of the machine above them. Fixes engines that list an attachment as a second machine
@@ -100,6 +106,13 @@ def tidy_items(doc: ExtractedDocument) -> list[str]:
             price = li.base_price if li.base_price is not None else (li.unit_price if li.unit_price is not None else li.amount)
             name = " ".join(x for x in (li.model if li.model and li.model not in (li.description or "") else None,
                                         li.description) if x) or "Attachment"
+            same = next((o for o in owner.options if _same_option(o, name, price)), None)
+            if same is not None:
+                # the engine listed it twice: as the machine's option and as its own line (already in the amount)
+                if len(name) > len(same.name):
+                    same.name = name[:160]
+                notes.append(f"'{name[:40]}' was already an option of {owner.model}")
+                continue
             owner.options.append(OptionItem(name=name[:160], price=price))
             owner.options.extend(li.options)
             if owner.amount is not None and li.amount:

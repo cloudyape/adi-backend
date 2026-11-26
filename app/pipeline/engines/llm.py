@@ -132,7 +132,10 @@ Return JSON matching the schema. Rules:
   Home, Work phone; E-mail). Never copy the dealer's contact details into the customer, or the other way round.
 - Features or attachments listed under a machine WITHOUT their own price, printed or handwritten (e.g. "Open station",
   "18\" bucket", "Hyd thumb", "Quick coupler", "4 way angle blade"), are options with price 0, one per item, in the
-  order written. Keep the machine description to the machine itself.
+  order written. Keep the machine description to the machine itself. But a notes block above or beside the item
+  table that describes the deal ("Price includes" / standard specs of the machine, "Standard Warranty", "Optional
+  additional warranty", "Finance Options", "Discounts include", "Finance Price") is never options: options come
+  only from the item table and from items written under the machine as add-ons.
 - offers = every financing or incentive offer printed: rebates and incentives ("10% rebate", "$2,500 Kubota rebate"
   -> kind rebate, percent or amount), cash discounts, promotional / APR rates ("4.99% APR 84 Mths", "0% for 60 months"
   -> finance_rate with percent and term_months), payment plans and estimates ("60 payments of 2,109.26", a
@@ -140,6 +143,8 @@ Return JSON matching the schema. Rules:
   printed). description = the offer as printed. A rebate that is also subtracted on the quote stays in deductions too.
   Any line labelled Offer, Special, Promotion, Financing or EMI is an offer too, even when it reads oddly or is
   handwritten: keep it with description as printed and the kind that fits best ("other" when unsure).
+  An optional extra the customer could add but that is not in the price ("Optional additional warranty - 3 years
+  ($2,000)") is neither an offer nor an option: leave it out of both and mention it in notes.
 - Reductions come in many notations: (1,000.00), -1,000.00, $-1,000, 1000.00- (trailing minus), <1000>, or a line
   with quantity -1 and a negative amount in a Disc/Rebate column. All of them are deductions.
 - When the price columns are list/MSRP then customer/"our"/discounted price, the discount is ALREADY inside the

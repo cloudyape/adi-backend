@@ -141,7 +141,9 @@ def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
             expected = li.quantity * li.unit_price - (li.discount or 0)
             # Some vendors print tax-inclusive line amounts
             incl = expected * (1 + (li.tax_rate or 0) / 100)
-            ok = _close(expected, li.amount, tol) or _close(li.quantity * li.unit_price, li.amount, tol) or (li.tax_rate and _close(incl, li.amount, tol))
+            opts = sum(o.price or 0 for o in li.options)  # the line's amount can include its attachments
+            ok = _close(expected, li.amount, tol) or _close(li.quantity * li.unit_price, li.amount, tol) or (li.tax_rate and _close(incl, li.amount, tol)) \
+                or (opts and _close(li.quantity * (li.unit_price + opts) - (li.discount or 0), li.amount, tol))
             check(bool(ok), f"line_items[{i}].amount", "line_math", f"{li.quantity} x {li.unit_price} - {li.discount or 0} != {li.amount}", "error" if bad_lines < 2 else "warning")
             bad_lines += 0 if ok else 1
 

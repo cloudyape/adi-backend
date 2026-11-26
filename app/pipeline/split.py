@@ -24,6 +24,11 @@ from app.schemas import DocType
 
 PAGE_OF = re.compile(r"\bpage\s*[:#]?\s*(\d{1,3})\s*(?:of|/)\s*(\d{1,3})\b", re.I)
 PAGE_ALONE = re.compile(r"^\s*page\s*[:#]?\s*(\d{1,3})\s*$", re.I | re.M)
+# Dealer-system footers: "1/6/2026 3:20:47 PM Invoice: QU1006640-01 1/2" (page x/y at the end of a printed line)
+FOOTER_OF = re.compile(r"^.*(?:invoice|quote|order|page|printed|\d:\d\d)\b.*?\s(\d{1,2})\s*/\s*(\d{1,2})\s*$", re.I | re.M)
+# "QUOTE QU1006640", "Invoice: QU1006640-01": a titled number with a letter prefix
+TITLED_NUMBER = re.compile(r"^\s*(?:quote|quotation|invoice|order)\s*(?:#|no\.?|number)?\s*:?\s*([A-Z]{1,4}-?\d{5,}(?:-\d{1,3})?)\s*$",
+                           re.I | re.M)
 TITLE = re.compile(r"\b(quot(?:e|ation)|sales\s+(?:order|agreement|contract|quotation)|purchase\s+(?:order|agreement)|"
                    r"bill\s+of\s+sale|invoice|proposal|buyer'?s?\s+order|retail\s+(?:purchase|order)|estimate)\b", re.I)
 TOTALISH = re.compile(r"total|balance\s*due|amount\s*due|net\s*amount", re.I)  # dealer tools glue words: TOTALAMOUNTDUE
@@ -72,6 +77,9 @@ def _marker(text: str) -> tuple[int, int | None] | None:
     m = PAGE_ALONE.search(text)
     if m and 0 < int(m.group(1)) <= 20:
         return int(m.group(1)), None
+    for m in FOOTER_OF.finditer(text):
+        if 0 < int(m.group(1)) <= int(m.group(2)) <= 20 and int(m.group(2)) >= 2:
+            return int(m.group(1)), int(m.group(2))
     return None
 
 
@@ -80,6 +88,8 @@ def page_id(text: str) -> str | None:
     number = RulesEngine._doc_number(text, DocType.QUOTATION)
     if number and sum(ch.isdigit() for ch in number) >= 4:
         return number
+    if m := TITLED_NUMBER.search(text):
+        return re.sub(r"-\d{1,3}$", "", m.group(1).upper())  # QU1006640-01 is copy 01 of quote QU1006640
     return dms_number(text)
 
 

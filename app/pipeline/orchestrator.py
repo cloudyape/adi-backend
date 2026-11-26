@@ -111,7 +111,12 @@ def disagreements(best: "Attempt", check: "Attempt", tol: float) -> list[str]:
             pass  # one engine took the dealer stock number ("KX1725") for the model
         elif not (ka.startswith(kb) or kb.startswith(ka)):
             out.append(f"engines disagree on the model: {ma.model} vs {mb.model}")
-        elif ma.base_price and mb.base_price and abs(ma.base_price - mb.base_price) > tol:
+        elif ma.base_price and mb.base_price and abs(ma.base_price - mb.base_price) > tol and not any(
+                # one read gave the list price, the other the price after the printed discount
+                d is not None and abs(abs(ma.base_price - mb.base_price) - d) <= tol
+                for d in (mine.discount_total, theirs.discount_total)) and not any(
+                m is not None and abs(m - other) <= tol
+                for m, other in ((ma.msrp, mb.base_price), (mb.msrp, ma.base_price))):
             out.append(f"engines disagree on the machine price: {ma.base_price:,.2f} vs {mb.base_price:,.2f}")
     return out
 

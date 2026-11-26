@@ -88,3 +88,22 @@ def test_unedited_saved_rules_follow_the_code_and_edited_ones_stay():
     out = tuning.upgrade(saved)
     assert out["field_rules"]["vendor_address"]["ai_rule"].startswith("- dealer.address")
     assert out["field_rules"]["total"]["ai_rule"] == "- my own total rule"
+
+
+def test_attachment_line_that_is_already_an_option_is_not_added_twice():
+    from app.pipeline.derive import tidy_items
+    from app.schemas import LineItem, OptionItem
+    d = ExtractedDocument(line_items=[
+        LineItem(model="SCL1000", base_price=35862, amount=36957, options=[OptionItem(name='36" Low Profile Tooth Bucket', price=1095)]),
+        LineItem(model="AP-CL136LT", description='36" Low Profile Tooth Bucket', base_price=1095, amount=1095)])
+    tidy_items(d)
+    assert len(d.line_items) == 1 and len(d.line_items[0].options) == 1 and d.line_items[0].amount == 36957
+
+
+def test_dealer_system_footer_and_prefixed_number_keep_two_pages_together():
+    from app.pipeline import split
+    p1 = "QUOTE QU1006640\\nSold To:\\nSample Contracting, LLC\\n$42717.00 $6855.00 $35862.00\\n$1095.00\\n1/6/2026 3:20:47 PM Invoice: QU1006640-01 1/2"
+    p2 = ("QUOTE QU1006640\\nEFFECTIVE JULY 1ST THE STATE REQUIRES SALES TAX\\nTO BE TAX EXEMPT THE FOLLOWING WILL BE NEEDED\\n"
+          "Equipment $36957.00\\nTotal Tax $2217.42\\nTotal $39174.42\\n1/6/2026 3:20:47 PM Invoice: QU1006640-01 2/2")
+    assert [(s.start, s.end) for s in split.segment([p1, p2])] == [(1, 2)]
+    assert split._marker("Date 1/6/2026") is None and split._marker("Bucket teeth 1/2") is None
