@@ -169,9 +169,30 @@ class Orchestrator:
             llm = [a for a in outcome.attempts if a.engine == "azure_openai" and a.validation and a.result]
             if llm and llm[-1].score >= outcome.best.score - 0.1:
                 outcome.best = llm[-1]
+            self._borrow_lines(outcome)
         if outcome.accepted:
             self._cross_check(ctx, doc_type, outcome)
         return outcome
+
+    @staticmethod
+    def _borrow_lines(outcome: Outcome) -> None:
+        """The reading shown for review has no quote lines but another reader found some: show those lines
+        (and that reader's totals where this one has none) rather than an empty quote."""
+        best = outcome.best
+        doc = best.result.document
+        if doc.line_items:
+            return
+        donors = sorted((a for a in outcome.attempts if a is not best and a.result and a.validation
+                         and a.result.document.line_items), key=lambda a: a.score, reverse=True)
+        if not donors:
+            return
+        other = donors[0].result.document
+        doc.line_items = [li.model_copy(deep=True) for li in other.line_items]
+        for f in ("subtotal", "total", "tax_total", "discount_total", "other_charges"):
+            if getattr(doc, f) is None and getattr(other, f) is not None:
+                setattr(doc, f, getattr(other, f))
+        best.result.warnings.append(f"quote lines taken from the {donors[0].engine} reading")
+        best.validation = validate(doc, best.result.engine_confidence, best.result.issues)
 
     def _cross_check(self, ctx: DocumentContext, doc_type: DocType | None, outcome: Outcome) -> None:
         """Two independent reads must agree before a quote is auto-accepted.

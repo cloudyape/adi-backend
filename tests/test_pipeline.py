@@ -164,3 +164,41 @@ def test_reused_quote_number_with_different_total_and_date_is_not_a_duplicate():
         assert find_duplicate(s, docs[1]) is None  # same number, different quote
         assert find_duplicate(s, docs[2]) == docs[0].id  # same number and total: the same quote re-sent
         s.rollback()
+
+
+FREIGHT_BILL = """Sample Hauling Inc.
+1 Main St
+Springfield, TN 37172
+Bill To: Invoice #: 5512
+Sample Tractor Co. Load #: 5512
+12 Oak Rd PO #: PO#
+Columbus, OH 43004
+Arrival Date: 05/18/2026
+Qty Type Weight Commodity Description Distance (Miles)
+12000 lbs SVL97-3 Skid Steer 269.33
+Freight Charges Fixed Cost 1.00 1,450.00 USD 1,450.00
+Remit To: Total USD 1,450.00
+Check payments : Amount Paid USD 0.00"""
+
+
+def test_freight_bill_charges_are_its_lines_and_usd_amounts_are_money():
+    from app.pipeline.preprocess import DocumentContext, PageInfo
+
+    ctx = DocumentContext(None, "application/pdf", "bill.pdf", [PageInfo(1, FREIGHT_BILL, "azure")])
+    d = RulesEngine().extract(ctx, DocType.INVOICE).document
+    assert [(li.model, li.description, li.amount) for li in d.line_items] == [(None, "Freight Charges Fixed Cost", 1450.0)]
+    assert d.total == 1450.0 and d.other_charges is None  # the charge is the line, not a fee on top
+
+
+def test_reading_without_lines_borrows_them_from_another_reader():
+    from app.pipeline.orchestrator import Attempt, Outcome
+
+    empty = ExtractedDocument(document_type=DocType.INVOICE, vendor=Party(name="Hauler"))
+    full = ExtractedDocument(document_type=DocType.INVOICE, total=1450,
+                             line_items=[LineItem(description="Freight Charges", quantity=1, unit_price=1450, amount=1450)])
+    a = Attempt("azure_openai", 3, 0, EngineResult(document=empty, engine_confidence=0.8), validate(empty, 0.8))
+    b = Attempt("azure_read", 2, 0, EngineResult(document=full, engine_confidence=0.7), validate(full, 0.7))
+    out = Outcome(attempts=[b, a], best=a)
+    Orchestrator._borrow_lines(out)
+    assert [li.amount for li in empty.line_items] == [1450] and empty.total == 1450
+    assert not any(i.code == "lines_missing" for i in a.validation.issues)

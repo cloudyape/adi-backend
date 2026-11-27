@@ -71,9 +71,20 @@ DASH_ZERO = re.compile(r"\$\s*-\s*(?=$|\s)")  # accounting zero: "$ -"
 PLAIN_NEGATIVE = re.compile(r"(?<![\d.,/$])(\d{1,3}(?:,\d{3})+|\d{3,})\.(\d{2})-(?=\s|$)")  # 13004.92-
 
 
-def money_values(line: str) -> list[float]:
+USD_BEFORE = re.compile(r"\b(?:USD|US\$)\s*(?=[(-]?\d)", re.I)
+USD_AFTER = re.compile(r"(?<![\d.,])(\d[\d,]*\.\d{2})\s*USD\b", re.I)
+
+
+def dollars(line: str) -> str:
+    """Write "USD 1,450.00" and "1,450.00 USD" as "$1,450.00"."""
+    return USD_AFTER.sub(r"$\1", USD_BEFORE.sub("$", line))
+
+
+def money_values(line: str, plain: bool = True) -> list[float]:
     """Dollar amounts on a line, in order. Reductions come back negative whatever the notation:
-    ($1,000.00), -$1,000.00, $-1,000, $1,000.00-, 13004.92-, <4200>. "$ -" is an accounting zero."""
+    ($1,000.00), -$1,000.00, $-1,000, $1,000.00-, 13004.92-, <4200>. "$ -" is an accounting zero.
+    plain=False ignores a bare trailing number (269.33) on documents that mark their money with $ / USD."""
+    line = dollars(line)
     found: list[tuple[int, float]] = []
     for m in MONEY.finditer(line):
         raw = m.group(0)
@@ -91,7 +102,7 @@ def money_values(line: str) -> list[float]:
         for m in PLAIN_NEGATIVE.finditer(line):
             found.append((m.start(), -float(m.group(1).replace(",", "") + "." + m.group(2))))
     vals = [v for _pos, v in sorted(found)]
-    if not vals and not re.search(r"%\s*$|\d{1,2}/\d{1,2}/\d{2,4}\s*$", line):
+    if plain and not vals and not re.search(r"%\s*$|\d{1,2}/\d{1,2}/\d{2,4}\s*$", line):
         m = PLAIN_TRAILING.search(line)
         if m and re.search(r"[A-Za-z]", line):
             vals.append(float(m.group(1).replace(",", "") + "." + m.group(2)))
@@ -99,8 +110,9 @@ def money_values(line: str) -> list[float]:
 
 
 def _clean_desc(text: str) -> str:
-    t = MONEY.sub(" ", text)
+    t = MONEY.sub(" ", dollars(text))
     t = PLAIN_TRAILING.sub(" ", t)
+    t = re.sub(r"(?:\s+\d[\d,]*\.\d{1,4})+\s*$", " ", t)  # trailing quantity and rate ("Fixed Cost 1.00 1,450.00")
     t = re.sub(r"\b(?:stock\s*#?:?\s*\w+|serial\s*#?:?\s*\w+|s/n:?\s*\w+|\(sn:[^)]*\)|yr:\s*\d{4}|\bun\b|\(\d{4,}\))", " ", t, flags=re.I)
     t = re.sub(r"^\s*(?:\d{3,}\s+)+", "", t)  # leading stock / item numbers
     t = re.sub(r"^\s*\d{1,2}\s+(?=[A-Za-z])", "", t)  # leading quantity
@@ -141,8 +153,12 @@ def is_wrapped_description(line: str) -> bool:
             r"accessories|includes?|notes?|remarks?)\b\s*:?\s*$", line, re.I))
 
 
-def parse_items(lines: list[str]) -> USParse:
+def parse_items(lines: list[str], fees_as_items: bool = False) -> USParse:
+    """The quote's machines and their options from the item table. fees_as_items reads fee lines
+    ("Freight Charges 1.00 1,450.00") as lines too: for a bill that is nothing but charges."""
     out = USParse()
+    # A bill that writes "USD" on its amounts ("USD 1,450.00"): a bare number on another row is a weight or distance
+    plain = not any(USD_BEFORE.search(ln) or USD_AFTER.search(ln) for ln in lines)
     has_msrp = any(re.search(r"\bmsrp\b", ln, re.I) for ln in lines)
     # Columns "list price" then "customer / discount / sale price": the customer pays the second one.
     # e.g. "UNIT PRICE | UNIT CUSTOMER DISCOUNT PRICE | TOTAL CUSTOMER DISCOUNT PRICE", "$ List | Customer Cost"
@@ -164,7 +180,7 @@ def parse_items(lines: list[str]) -> USParse:
             options_budget, extend_option, needs_desc, pending = 0, 0, None, []  # next page repeats its header
             cont_target = None
             continue
-        vals = money_values(line)
+        vals = money_values(line, plain)
         if re.match(r"^\s*remarks?\b", line, re.I):
             out.notes.append(re.sub(r"^\s*remarks?\s*(?:re\s+)?[:\-]?\s*", "", line, flags=re.I))
             continue
@@ -172,10 +188,12 @@ def parse_items(lines: list[str]) -> USParse:
             if SECTION_END.match(line) or re.search(r"(sub[\s-]?total|total)", line, re.I):
                 break  # equipment section ends at the first total / summary block
             continue
+        if not plain and not started and vals and re.search(r"\btotal\b|amount\s+paid|\bpaid\b|balance", line, re.I) and not machine_models(line) and not FEE.search(line):
+            continue  # on a USD bill, a total or payment row above any item row is never an item itself
         if ITEM_BOUNDARY.match(line):
             options_budget, needs_desc, pending = 0, None, []
             continue
-        if FEE.search(line) or TRADE.search(line) or (INCENTIVE.search(line) and vals):
+        if (FEE.search(line) and not (fees_as_items and vals)) or TRADE.search(line) or (INCENTIVE.search(line) and vals):
             skip_next_amounts = not vals
             continue  # counted by parse_charges over the whole document
         if skip_next_amounts and vals and not re.search(r"[A-Za-z]{3}", _clean_desc(line)):
@@ -216,7 +234,8 @@ def parse_items(lines: list[str]) -> USParse:
             else:
                 unit = pos[0]
                 amount = pos[1] if len(pos) >= 2 and abs(pos[1] - qty * unit) <= 1 else round(unit * qty, 2)
-            models = machine_models(" ".join([desc] + ([] if borrowed else pending[-4:])))
+            fee_line = fees_as_items and FEE.search(line)
+            models = machine_models(" ".join([desc] + ([] if borrowed or fee_line else pending[-4:])))
             if models and current is not None and starts_with_attachment_code(line):
                 # "1 K7174 74 GENERAL PURPOSE BUCKET/R530/R630": an attachment item code; the models it names
                 # are the machines it fits, not a new machine
@@ -344,7 +363,7 @@ TOTAL_LABELS = {  # field -> label patterns in priority order (most specific fir
               # the deal price before down payment / payoff (TOTAL AMOUNT DUE on these forms is after them)
               r"total\s*cash\s*price", r"total\s*delivered\s*price", r"finance\s+subtotal",
               r"cash\s*sub-?\s?total", r"total\s*amount(?!\s*financed)", r"total\s*due", r"\$[\d,.]+\s+total\s*$",
-              r"\btotal\s*:(?=\s*\$)", r"^\s*total(?=\s*\$)"],
+              r"\btotal\s*:(?=\s*\$)", r"^\s*total(?=\s*\$)", r"(?<!sub)(?<!sub\s)(?<!discount\s)\btotal(?=\s*\$)"],
     "subtotal": [r"(?<!finance\s)(?<!cash\s)(?<!cash)(?<!discount\s)\bsub[\s-]?total(?!\s+of)", r"\$[\d,.]+\s+subtotal\s*$", r"total\s*selling\s*price",
                  r"kubota\s+total\s+sale\s+price", r"total\s+sale\s+price", r"equipment\s*total", r"total\s+equipment\s+price"],
     "tax_total": [r"total\s+tax", r"\$[\d,.]+\s+sales\s+tax\s*$", r"sales\s+tax", r"net\s+taxes(?:\s+due)?", r"state\s+tax",
@@ -357,7 +376,7 @@ PLAIN_AFTER_LABEL = re.compile(r"^\s*[:\-]?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\d
 
 def parse_totals(lines: list[str]) -> dict:
     found: dict = {}
-    norm = [normalize_dashes(raw) for raw in lines]
+    norm = [dollars(normalize_dashes(raw)) for raw in lines]
     for fld, patterns in TOTAL_LABELS.items():
         for pat in patterns:
             v = _first_value(norm, pat, fld)

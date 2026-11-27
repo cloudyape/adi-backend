@@ -52,7 +52,7 @@ def customer_state(text: str) -> str | None:
 
 BILL_SHIP = re.compile(r"\b(?:bill(?:ing)?|ship(?:ping)?)\s*(?:to|address)\b\s*[:\-]?\s*", re.I)
 # another label further along the same line ("... Phone: 239-260-4600") ends the address part of that line
-NEXT_LABEL = re.compile(r"\s{3,}|\s(?=[A-Z][A-Za-z.#/]{1,24}:)|\s(?=(?:phone|tel|fax|e-?mail|contact|attn)\b)", re.I)
+NEXT_LABEL = re.compile(r"\s{3,}|\s(?=[A-Z][A-Za-z./]{0,24}(?:\s?#)?\s?:)|\s(?=(?:phone|tel|fax|e-?mail|contact|attn)\b)", re.I)
 
 
 def _squash(s: str) -> str:
@@ -76,11 +76,14 @@ def customer_address(text: str, name: str | None = None) -> str | None:
                 ln = ln.strip()
             else:
                 ln = ln[m.end():]
+                if re.match(r"^\s*[A-Za-z][A-Za-z.#/ ]{0,24}:", ln):
+                    ln = ""  # "Bill To: Invoice #: 9412792": the rest of the line is the next column's field
             ln = NEXT_LABEL.split(ln, 1)[0].strip(" ,;|")
             if not ln or (name and _squash(ln) == _squash(name)):
                 continue
             parts.append(ln)
-            if CITY_ST_ZIP.search(ln.upper()):
+            if z := CITY_ST_ZIP.search(ln.upper()):
+                parts[-1] = ln[:z.end()]  # nothing after the ZIP (a PO number in the next column)
                 return ", ".join(parts)
         return None  # the first block decides; it has no readable address
     return None

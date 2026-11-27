@@ -166,3 +166,11 @@ def test_customer_address_is_the_billing_or_shipping_address_printed_first():
     ship_first = "Ship To:\nSample Farms LLC\n12 Oak Rd\nColumbus, OH 43004\nBill To: 9 Elm St, Dayton OH 45402"
     assert customer_address(ship_first, "Sample Farms LLC") == "12 Oak Rd, Columbus, OH 43004"
     assert customer_address("Bill To: Sample Farms LLC\nQty Item Amount") is None
+
+
+def test_bill_to_beside_another_column_keeps_only_the_address():
+    from app.pipeline.address import customer_address
+
+    text = ("Bill To: Invoice #: 9412792\nSample Tractor Co. - Accounts Payable Load #: 9412792\n"
+            "226 Ga Hwy 24 W PO #: PO#\nWaynesboro, Georgia 30830 RD-KX057-5R1AP\nUnited States\n")
+    assert customer_address(text, "Sample Tractor Co. - Accounts Payable") == "226 Ga Hwy 24 W, Waynesboro, Georgia 30830"

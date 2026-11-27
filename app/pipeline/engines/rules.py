@@ -285,6 +285,12 @@ class RulesEngine:
     @staticmethod
     def _apply_us(doc: ExtractedDocument, raw_lines: list[str], warnings: list[str], filename: str = "") -> None:
         parsed = us_quote.parse_items(raw_lines)
+        charges = us_quote.parse_charges(raw_lines)
+        if not parsed.items and not doc.line_items and charges["fees"]:
+            # Nothing but charges (a freight or delivery bill): the charges are its lines, not fees on top
+            parsed = us_quote.parse_items(raw_lines, fees_as_items=True)
+            if parsed.items:
+                charges["fees"] = 0.0
         if parsed.items and (not doc.line_items or not any(li.amount for li in doc.line_items)
                              or len([li for li in parsed.items if li.model]) >= len([li for li in doc.line_items if li.model])):
             doc.line_items = parsed.items
@@ -292,7 +298,6 @@ class RulesEngine:
         for fld in ("total", "subtotal", "tax_total"):
             if fld in totals:
                 setattr(doc, fld, totals[fld])
-        charges = us_quote.parse_charges(raw_lines)
         doc.other_charges = charges["fees"] or None
         doc.trade_in = charges["trade_in"] or None
         table_cuts = round(sum(a for _label, a in parsed.deductions), 2)
