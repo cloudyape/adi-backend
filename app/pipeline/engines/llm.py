@@ -115,7 +115,8 @@ Return JSON matching the schema. Rules:
   zero-priced lines ($0.00, "N/C", "included") with price 0: they are part of the quote. Do not repeat the machine
   itself as an option, and never put a discount, rebate, trade-in, tax or fee in options. An option printed with
   its own Stock # or Serial # (an attachment row in the stock / serial columns) keeps them in its stock_number /
-  serial_number, read the same way as the machine's; words in the serial column ("Hyd thumb") are its description.
+  serial_number, read the same way as the machine's; its Model / Part # column (K7910A) is its code, and words in
+  the serial column ("Hyd thumb") are its description.
 - quantity = number of identical units on the line (default 1); base_price and option prices are per unit.
 - Never return an empty machines list when the document lists priced items. When the items have no model codes
   (a handwritten list, parts, services, anything that is not a machine), return EACH priced line as its own
