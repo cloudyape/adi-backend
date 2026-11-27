@@ -394,8 +394,10 @@ def submit_review(doc_id: int, body: ReviewIn, session: Session = Depends(get_se
         raise HTTPException(403 if body.action in ADMIN_ACTIONS | DEALER_ACTIONS else 422,
                             "action must be one of: " + ", ".join(sorted(allowed)))
     doc = _load_for(session, doc_id, user)
-    if user.is_admin and _dealers_quote(doc, user) and (body.action == "correct" or body.data is not None):
-        raise HTTPException(403, "only the dealer can change their quote: ask for corrections instead")
+    if user.is_admin and _dealers_quote(doc, user):
+        if body.action == "correct":
+            raise HTTPException(403, "only the dealer can change their quote: ask for corrections instead")
+        body.data = None  # approve / reject / ask for corrections decide on the dealer's data as it is
     try:
         review(session, doc_id, body.action, user.label if get_settings().auth_mode != "local" or not body.reviewer
                else body.reviewer, body.comment, body.data, body.reason)

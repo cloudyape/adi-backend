@@ -110,7 +110,6 @@ def test_admin_cannot_edit_a_dealers_quote_and_it_stays_in_the_queue_until_decid
     client.post(url, headers=DEALER_A, json={"action": "submit"})
     data = client.get(f"/api/documents/{doc_id}", headers=ADMIN).json()["record"]["data"]
     assert client.post(url, headers=ADMIN, json={"action": "correct", "data": data}).status_code == 403
-    assert client.post(url, headers=ADMIN, json={"action": "approve", "data": data}).status_code == 403
     assert client.post(f"/api/documents/{doc_id}/reprocess", headers=DEALER_A).status_code == 409  # waiting for admin
 
     client.post(url, headers=ADMIN, json={"action": "request_changes", "comment": "Fix the date"})
@@ -131,3 +130,17 @@ def test_admin_still_edits_own_uploads(client):
     data["notes"] = "admin note"
     r = client.post(f"/api/documents/{doc_id}/review", headers=ADMIN, json={"action": "correct", "data": data})
     assert r.status_code == 200 and r.json()["record"]["data"]["notes"] == "admin note"
+
+
+def test_admin_approves_a_corrected_dealer_quote_even_if_the_page_sends_its_form(client):
+    doc_id = _upload(client, DEALER_A, "roles-approve-fixed")
+    url = f"/api/documents/{doc_id}/review"
+    client.post(url, headers=DEALER_A, json={"action": "submit"})
+    client.post(url, headers=ADMIN, json={"action": "request_changes", "comment": "Fix the notes"})
+    data = client.get(f"/api/documents/{doc_id}", headers=DEALER_A).json()["record"]["data"]
+    data["notes"] = "fixed by dealer"
+    client.post(url, headers=DEALER_A, json={"action": "submit", "data": data})
+    tampered = dict(data, notes="changed by admin")
+    r = client.post(url, headers=ADMIN, json={"action": "approve", "data": tampered})
+    assert r.status_code == 200 and r.json()["status"] == "approved"
+    assert r.json()["record"]["data"]["notes"] == "fixed by dealer"  # the dealer's data, untouched
