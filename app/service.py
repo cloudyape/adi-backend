@@ -283,6 +283,7 @@ def split_packet(session: Session, doc: Document) -> list[int]:
                 parent=doc, email_id=doc.email_id, source=doc.source, filename=f"{stem} ({label}).pdf"[:500],
                 mime_type=PDF_MIME, sha256=hashlib.sha256(f"{doc.sha256}:{seg.start}-{seg.end}".encode()).hexdigest(),
                 page_start=seg.start, page_end=seg.end, status=DocStatus.RECEIVED,
+                owner_id=doc.owner_id, owner_email=doc.owner_email, owner_name=doc.owner_name, owner_role=doc.owner_role,
                 page_texts=[t if pages[i - 1][1] in ("ocr", "azure") else "" for t, i in zip(texts, seg.pages)],
                 text_source="azure" if any(pages[i - 1][1] == "azure" for i in seg.pages) else None,
             )
@@ -377,6 +378,11 @@ def _upsert_record(session: Session, doc: Document, data: ExtractedDocument, *, 
     return rec
 
 
+# A dealer can send a quote for review once it has been read, and again after an admin asked for corrections
+SUBMITTABLE = {DocStatus.EXTRACTED, DocStatus.NEEDS_REVIEW, DocStatus.FAILED, DocStatus.DUPLICATE,
+               DocStatus.CORRECTIONS_REQUESTED}
+
+
 def review(session: Session, doc_id: int, action: str, reviewer: str | None, comment: str | None,
            corrected: ExtractedDocument | None = None, reason: str | None = None) -> Document:
     data, _version = settings_store.active_data(session)
@@ -394,6 +400,10 @@ def _review(session: Session, doc_id: int, action: str, reviewer: str | None, co
         raise ValueError("pick a reason for the rejection")
     if action == "reject" and reason == "Other" and not (comment or "").strip():
         raise ValueError("describe the problem when the reason is Other")
+    if action == "submit" and doc.status not in SUBMITTABLE:
+        raise ValueError(f"this quote can't be sent for review while it is {doc.status.replace('_', ' ')}")
+    if action == "request_changes" and not (comment or "").strip():
+        raise ValueError("say what the dealer should correct")
     changes = None
     if corrected is not None:
         before = doc.record.data if doc.record else {}
@@ -404,7 +414,8 @@ def _review(session: Session, doc_id: int, action: str, reviewer: str | None, co
         apply_dealer_costs(corrected, cost_lookup(session))  # cleared margins are recalculated from dealer cost
         report = validate(corrected, 1.0)
         doc.confidence = report.score
-        _upsert_record(session, doc, corrected, verified_by=reviewer or "reviewer")
+        # a dealer's own edits are not a verification; an admin's corrections are
+        _upsert_record(session, doc, corrected, verified_by=None if action == "submit" else reviewer or "reviewer")
     if action == "approve":
         if doc.record is None:
             raise ValueError("nothing to approve: no extracted data")
@@ -421,7 +432,15 @@ def _review(session: Session, doc_id: int, action: str, reviewer: str | None, co
     elif action == "reject":
         doc.status = DocStatus.REJECTED
     elif action == "correct":
-        doc.status = DocStatus.NEEDS_REVIEW
+        # an admin's fixes on a quote a dealer sent keep it in review; otherwise it waits for approval as before
+        doc.status = DocStatus.UNDER_REVIEW if doc.status == DocStatus.UNDER_REVIEW else DocStatus.NEEDS_REVIEW
+    elif action == "submit":
+        if doc.record is None:
+            session.rollback()
+            raise ValueError("nothing to send: no quote data was read; fill in the quote first")
+        doc.status = DocStatus.UNDER_REVIEW
+    elif action == "request_changes":
+        doc.status = DocStatus.CORRECTIONS_REQUESTED
     session.add(ReviewAction(document=doc, action=action, reviewer=reviewer, comment=comment, changes=changes,
                              reason=reason if action == "reject" else None))
     session.commit()

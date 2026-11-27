@@ -9,10 +9,11 @@ from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, Respo
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from sqlalchemy import Integer, cast, func, or_, select
+from sqlalchemy import Integer, and_, cast, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app import compare, settings_store, tuning, worker
+from app.auth import ADMIN, User, authenticate, current_user
 from app.config import get_settings
 from app.db import get_session, init_db
 from app.ingestion.graph import GraphNotConfigured
@@ -37,7 +38,7 @@ async def lifespan(_app: FastAPI):
     worker.stop()
 
 
-app = FastAPI(title="Dealer Quote Parsing", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Dealer Quote Parsing", version="0.1.0", lifespan=lifespan, dependencies=[Depends(authenticate)])
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"], allow_methods=["*"], allow_headers=["*"])
 
 
@@ -85,6 +86,7 @@ def doc_summary(d: Document, packet: dict | None = None, prog: tuple | None = No
         "currency": rec.currency if rec else None,
         "parent_id": d.parent_id, "page_start": d.page_start, "page_end": d.page_end,
         "settings_version": d.settings_version,
+        "owner_email": d.owner_email, "owner_name": d.owner_name, "owner_role": d.owner_role,
     }
 
 
@@ -118,6 +120,14 @@ def doc_detail(d: Document) -> dict:
     }
 
 
+def _load_for(session: Session, doc_id: int, user: User) -> Document:
+    """The quote, if this user may see it: admins see all, a dealer only their own (others look like 404)."""
+    d = _load(session, doc_id)
+    if not user.is_admin and d.owner_id != user.id:
+        raise HTTPException(404, "document not found")
+    return d
+
+
 def _load(session: Session, doc_id: int) -> Document:
     d = session.scalar(select(Document).where(Document.id == doc_id).options(
         selectinload(Document.attempts), selectinload(Document.record), selectinload(Document.reviews),
@@ -132,6 +142,12 @@ def _load(session: Session, doc_id: int) -> Document:
 @app.get("/api/health")
 def health() -> dict:
     return {"ok": True}
+
+
+@app.get("/api/me")
+def me(user: User = Depends(current_user)) -> dict:
+    return {"id": user.id, "email": user.email, "name": user.name, "role": user.role,
+            "auth_mode": get_settings().auth_mode}
 
 
 @app.get("/api/queue")
@@ -205,9 +221,16 @@ def list_documents(
     status: str | None = None, complexity: str | None = None, doc_type: str | None = None, q: str | None = None,
     parent_id: int | None = None,
     limit: int = Query(50, le=500), offset: int = 0, session: Session = Depends(get_session),
+    user: User = Depends(current_user), queue: bool = False,
 ) -> dict:
     stmt = select(Document).outerjoin(FinancialRecord).options(
         selectinload(Document.record), selectinload(Document.email), selectinload(Document.parent))
+    if not user.is_admin:
+        stmt = stmt.where(Document.owner_id == user.id)
+    if queue:  # the admins' queue: quotes dealers sent, and their own uploads that need a look
+        stmt = stmt.where(or_(Document.status.in_([DocStatus.UNDER_REVIEW]), and_(
+            Document.status.in_([DocStatus.NEEDS_REVIEW, DocStatus.FAILED, DocStatus.DUPLICATE]),
+            or_(Document.owner_role.is_(None), Document.owner_role == ADMIN))))
     if parent_id is not None:
         stmt = stmt.where(Document.parent_id == parent_id)
     if status:
@@ -229,18 +252,19 @@ def list_documents(
 
 
 @app.get("/api/review-queue")
-def review_queue(session: Session = Depends(get_session)) -> dict:
-    return list_documents(status=f"{DocStatus.NEEDS_REVIEW},{DocStatus.FAILED},{DocStatus.DUPLICATE}", limit=200, session=session)
+def review_queue(session: Session = Depends(get_session), user: User = Depends(current_user)) -> dict:
+    return list_documents(limit=200, session=session, user=user, queue=True)
 
 
 @app.get("/api/documents/{doc_id}")
-def get_document(doc_id: int, session: Session = Depends(get_session)) -> dict:
-    return doc_detail(_load(session, doc_id))
+def get_document(doc_id: int, session: Session = Depends(get_session), user: User = Depends(current_user)) -> dict:
+    return doc_detail(_load_for(session, doc_id, user))
 
 
 @app.get("/api/documents/{doc_id}/file")
-def get_document_file(doc_id: int, session: Session = Depends(get_session)) -> FileResponse:
-    d = _load(session, doc_id)
+def get_document_file(doc_id: int, session: Session = Depends(get_session),
+                      user: User = Depends(current_user)) -> FileResponse:
+    d = _load_for(session, doc_id, user)
     path = Path(d.storage_path)
     if not path.exists():
         raise HTTPException(410, "file no longer in storage")
@@ -248,15 +272,20 @@ def get_document_file(doc_id: int, session: Session = Depends(get_session)) -> F
 
 
 @app.post("/api/documents/upload")
-async def upload(files: list[UploadFile] = File(...), session: Session = Depends(get_session)) -> dict:
+async def upload(files: list[UploadFile] = File(...), session: Session = Depends(get_session),
+                 user: User = Depends(current_user)) -> dict:
     out = []
     for f in files:
         data = await f.read()
         doc, created = store_document(session, data, f.filename or "upload", guess_mime(f.filename or "", f.content_type))
+        if created:
+            doc.owner_id, doc.owner_email, doc.owner_name, doc.owner_role = user.id, user.email, user.name, user.role
         session.commit()
         if created:
             worker.enqueue(doc.id)
-        out.append({"id": doc.id, "filename": doc.filename, "duplicate": not created})
+        visible = user.is_admin or doc.owner_id == user.id  # someone else's copy of the same file stays hidden
+        out.append({"id": doc.id if visible else None, "filename": doc.filename if visible else f.filename,
+                    "duplicate": not created})
     return {"documents": out}
 
 
@@ -330,8 +359,12 @@ def export_rejected(request: Request, reason: str | None = None, q: str | None =
                     headers={"Content-Disposition": 'attachment; filename="Rejected quotes.xlsx"'})
 
 
+ADMIN_ACTIONS = {"approve", "reject", "correct", "request_changes"}
+DEALER_ACTIONS = {"submit"}  # send for review
+
+
 class ReviewIn(BaseModel):
-    action: str  # approve | reject | correct
+    action: str  # admin: approve | reject | correct | request_changes; dealer: submit
     reviewer: str | None = None
     comment: str | None = None
     reason: str | None = None  # required to reject
@@ -339,11 +372,16 @@ class ReviewIn(BaseModel):
 
 
 @app.post("/api/documents/{doc_id}/review")
-def submit_review(doc_id: int, body: ReviewIn, session: Session = Depends(get_session)) -> dict:
-    if body.action not in {"approve", "reject", "correct"}:
-        raise HTTPException(422, "action must be approve, reject or correct")
+def submit_review(doc_id: int, body: ReviewIn, session: Session = Depends(get_session),
+                  user: User = Depends(current_user)) -> dict:
+    allowed = ADMIN_ACTIONS if user.is_admin else DEALER_ACTIONS
+    if body.action not in allowed:
+        raise HTTPException(403 if body.action in ADMIN_ACTIONS | DEALER_ACTIONS else 422,
+                            "action must be one of: " + ", ".join(sorted(allowed)))
+    _load_for(session, doc_id, user)
     try:
-        review(session, doc_id, body.action, body.reviewer, body.comment, body.data, body.reason)
+        review(session, doc_id, body.action, user.label if get_settings().auth_mode != "local" or not body.reviewer
+               else body.reviewer, body.comment, body.data, body.reason)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     session.expire_all()

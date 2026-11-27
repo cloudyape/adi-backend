@@ -1,0 +1,100 @@
+"""Dealer and admin roles: dealers see and send only their own quotes; admins review everything."""
+import pytest
+from fastapi.testclient import TestClient
+
+from app import worker
+from app.db import session_scope
+
+DEALER_A = {"X-Dev-Role": "dealer", "X-Dev-User": "a@dealer.example"}
+DEALER_B = {"X-Dev-Role": "dealer", "X-Dev-User": "b@dealer.example"}
+ADMIN = {"X-Dev-Role": "admin", "X-Dev-User": "boss@example.com"}
+
+
+@pytest.fixture()
+def client(monkeypatch):
+    from app.service import process_document
+
+    def run_inline(doc_id):
+        with session_scope() as s:
+            process_document(s, doc_id)
+
+    monkeypatch.setattr(worker, "enqueue", run_inline)
+    from app.api.main import app
+
+    with TestClient(app) as c:
+        yield c
+
+
+def _upload(client, headers, tag):
+    from tests.samples import dealer_quote_pdf
+
+    r = client.post("/api/documents/upload", headers=headers,
+                    files={"files": (f"{tag}.pdf", dealer_quote_pdf() + f"\n%{tag}".encode(), "application/pdf")})
+    assert r.status_code == 200
+    return r.json()["documents"][0]["id"]
+
+
+def test_dealer_sees_only_own_quotes_and_no_admin_pages(client):
+    mine = _upload(client, DEALER_A, "roles-a")
+    theirs = _upload(client, DEALER_B, "roles-b")
+    ids = [d["id"] for d in client.get("/api/documents", headers=DEALER_A).json()["items"]]
+    assert mine in ids and theirs not in ids
+    assert client.get(f"/api/documents/{theirs}", headers=DEALER_A).status_code == 404
+    assert client.get(f"/api/documents/{theirs}/file", headers=DEALER_A).status_code == 404
+    for path in ("/api/review-queue", "/api/stats", "/api/analytics", "/api/records", "/api/rejected", "/api/dealers"):
+        assert client.get(path, headers=DEALER_A).status_code == 403, path
+    assert client.post(f"/api/documents/{mine}/reprocess", headers=DEALER_A).status_code == 403
+    assert client.get("/api/me", headers=DEALER_A).json()["role"] == "dealer"
+    admin_ids = [d["id"] for d in client.get("/api/documents?limit=500", headers=ADMIN).json()["items"]]
+    assert {mine, theirs} <= set(admin_ids)
+
+
+def test_send_for_review_then_corrections_then_approval(client):
+    doc_id = _upload(client, DEALER_A, "roles-flow")
+    url = f"/api/documents/{doc_id}/review"
+    assert client.post(url, headers=DEALER_A, json={"action": "approve"}).status_code == 403
+    data = client.get(f"/api/documents/{doc_id}", headers=DEALER_A).json()["record"]["data"]
+    data["notes"] = "edited by dealer"
+    body = client.post(url, headers=DEALER_A, json={"action": "submit", "data": data}).json()
+    assert body["status"] == "under_review" and body["record"]["data"]["notes"] == "edited by dealer"
+    assert not body["record"]["verified"]
+    assert client.post(url, headers=DEALER_A, json={"action": "submit"}).status_code == 400  # already in review
+    assert doc_id in [d["id"] for d in client.get("/api/review-queue", headers=ADMIN).json()["items"]]
+
+    assert client.post(url, headers=ADMIN, json={"action": "request_changes"}).status_code == 400  # needs a note
+    body = client.post(url, headers=ADMIN, json={"action": "request_changes", "comment": "Customer name is wrong"}).json()
+    assert body["status"] == "corrections_requested" and body["reviews"][-1]["comment"] == "Customer name is wrong"
+    assert client.post(url, headers=DEALER_A, json={"action": "submit"}).json()["status"] == "under_review"
+    body = client.post(url, headers=ADMIN, json={"action": "approve"}).json()
+    assert body["status"] == "approved"
+    assert client.get(f"/api/documents/{doc_id}", headers=DEALER_A).json()["status"] == "approved"
+
+
+def test_dealer_cannot_send_someone_elses_quote(client):
+    doc_id = _upload(client, DEALER_B, "roles-other")
+    r = client.post(f"/api/documents/{doc_id}/review", headers=DEALER_A, json={"action": "submit"})
+    assert r.status_code == 404
+
+
+def test_b2c_token_roles(monkeypatch):
+    from fastapi import HTTPException
+
+    from app import auth
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "auth_roles_claim", "extension_groups")
+    u = auth.user_from_claims({"oid": "1", "emails": ["d@x.example"], "extension_groups": ["Dealer"], "name": "D"})
+    assert (u.role, u.email, u.id) == ("dealer", "d@x.example", "1")
+    assert auth.user_from_claims({"sub": "2", "extension_Groups": "admin,other"}).role == "admin"
+    with pytest.raises(HTTPException):
+        auth.user_from_claims({"sub": "3", "extension_groups": ["Guest"]})
+    assert auth.dealer_may("GET", "/api/documents/12") and not auth.dealer_may("DELETE", "/api/documents/12")
+
+
+def test_b2c_mode_needs_a_token(client, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "auth_mode", "b2c")
+    assert client.get("/api/documents").status_code == 401
+    assert client.get("/api/documents", headers=ADMIN).status_code == 401  # dev headers mean nothing here
+    assert client.get("/api/health").status_code == 200

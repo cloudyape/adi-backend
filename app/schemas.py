@@ -37,6 +37,8 @@ class DocStatus(StrEnum):
     FAILED = "failed"
     DUPLICATE = "duplicate"  # same quote as an earlier document (shown with a reason, kept for review)
     SPLIT = "split"  # a merged PDF: its quotes are child documents
+    UNDER_REVIEW = "under_review"  # a dealer sent the quote to the admins
+    CORRECTIONS_REQUESTED = "corrections_requested"  # an admin sent it back to the dealer to fix
 
 
 class Party(BaseModel):

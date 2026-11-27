@@ -43,6 +43,11 @@ class Document(Base):
     page_texts: Mapped[list | None] = mapped_column(JSONType)  # OCR text already read while splitting (reused)
     text_source: Mapped[str | None] = mapped_column(String(16))  # where page_texts came from: azure | ocr
     source: Mapped[str] = mapped_column(String(32), default="email")  # email | email_body | upload
+    # Who uploaded it (signed-in user). A dealer sees only their own quotes; admins see all.
+    owner_id: Mapped[str | None] = mapped_column(String(128), index=True)
+    owner_email: Mapped[str | None] = mapped_column(String(320))
+    owner_name: Mapped[str | None] = mapped_column(String(256))
+    owner_role: Mapped[str | None] = mapped_column(String(16))
     filename: Mapped[str] = mapped_column(String(512))
     mime_type: Mapped[str] = mapped_column(String(128))
     sha256: Mapped[str] = mapped_column(String(64), unique=True, index=True)
