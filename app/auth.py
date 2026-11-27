@@ -99,7 +99,8 @@ def _verify(token: str) -> dict:
 
 
 def _local_user(request: Request) -> User:
-    role = (request.headers.get("x-dev-role") or ADMIN).strip().lower()
+    # the role from .env (ADI_AUTH_LOCAL_ROLE); tests may act as another user with X-Dev-Role / X-Dev-User
+    role = (request.headers.get("x-dev-role") or get_settings().auth_local_role or ADMIN).strip().lower()
     if role not in (ADMIN, DEALER):
         raise HTTPException(403, "unknown role")
     email = (request.headers.get("x-dev-user") or f"{role}@local").strip()[:320]

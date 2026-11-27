@@ -78,9 +78,10 @@ class Settings(BaseSettings):
     cross_check_min_pages: int = 1
 
     # --- Sign-in and roles (dealer / admin) ---
-    # "local": no sign-in; the dashboard picks the role (X-Dev-Role / X-Dev-User headers, default admin). Only for a
-    # machine nobody else can reach. "b2c": every request carries an Azure AD B2C access token (MSAL), checked here.
+    # "local": no sign-in; everyone is ADI_AUTH_LOCAL_ROLE (admin or dealer). Only for a machine nobody else can
+    # reach. "b2c": every request carries an Azure AD B2C access token (MSAL), checked here.
     auth_mode: str = "local"
+    auth_local_role: str = "admin"
     auth_jwks_url: str | None = None  # https://<tenant>.b2clogin.com/<tenant>.onmicrosoft.com/<policy>/discovery/v2.0/keys
     auth_issuer: str | None = None  # the token's "iss", e.g. https://<tenant>.b2clogin.com/<tenant-id>/v2.0/
     auth_audience: str | None = None  # the API app's client ID (comma-separated if several)
