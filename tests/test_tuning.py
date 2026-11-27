@@ -169,3 +169,14 @@ def test_custom_fields_are_asked_of_the_ai_found_by_label_and_can_be_required():
         custom.fill(empty, "QUOTE 1234\nDelivery Date: 04/02/2026     Salesman: Joe\n")
         assert empty.custom_fields["delivery_date"] == "2026-04-02"
         assert not any(i.field.startswith("custom_fields") for i in validate(empty).issues)
+
+
+def test_pages_of_one_quote_are_not_several_documents():
+    from app.pipeline.engines.llm import _same_quote_on_every_page
+    from app.pipeline.preprocess import DocumentContext, PageInfo
+
+    ctx = DocumentContext(None, "application/pdf", "q.pdf", [PageInfo(1, "QUOTE #: 128625 SSV75HC $53,829.98", "text_layer"),
+                                                              PageInfo(2, "QUOTE#: 128625 DOWN PAYMENT RATE MONTHS", "text_layer")])
+    assert _same_quote_on_every_page("128625", ctx)
+    ctx.pages.append(PageInfo(3, "QUOTE #: 99117 KX040", "text_layer"))
+    assert not _same_quote_on_every_page("128625", ctx)

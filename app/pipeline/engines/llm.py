@@ -275,6 +275,15 @@ class AzureOpenAIClient:
         raise AssertionError("unreachable")
 
 
+def _same_quote_on_every_page(number: str | None, ctx: DocumentContext) -> bool:
+    """Every page prints the quote's own number (finance table, signature page, spec sheet of quote 128625):
+    the pages are one quote, whatever the model said about other documents."""
+    key = re.sub(r"[^A-Za-z0-9]", "", number or "").upper()
+    if len(key) < 4 or len(ctx.pages) < 2:
+        return False
+    return all(key in re.sub(r"[^A-Za-z0-9]", "", p.text or "").upper() for p in ctx.pages)
+
+
 # ---------- grounding ----------
 def _digits(s: str) -> str:
     return re.sub(r"[^0-9]", "", s)
@@ -495,7 +504,7 @@ class AzureOpenAIEngine:
                           warnings=[f"model: {p}" for p in problems] + [f"not grounded: {p}" for p in ungrounded])
         er.issues = [("total" if "total" in p else "line_items" if "base price" in p else "document_number",
                       "not_grounded", p, "error") for p in ungrounded]
-        if data.get("other_documents"):
+        if data.get("other_documents") and not _same_quote_on_every_page(doc.document_number, ctx):
             er.issues.append(("document", "several_documents",
                               "these pages seem to hold more than one document: check how the PDF was split", "error"))
         if data.get("document_kind") in ("finance", "credit_application", "warranty", "terms", "other"):
