@@ -111,9 +111,12 @@ def tidy_items(doc: ExtractedDocument) -> list[str]:
                 # the engine listed it twice: as the machine's option and as its own line (already in the amount)
                 if len(name) > len(same.name):
                     same.name = name[:160]
+                same.stock_number = same.stock_number or li.stock_number
+                same.serial_number = same.serial_number or li.serial_number
                 notes.append(f"'{name[:40]}' was already an option of {owner.model}")
                 continue
-            owner.options.append(OptionItem(name=name[:160], price=price))
+            owner.options.append(OptionItem(name=name[:160], price=price, stock_number=li.stock_number,
+                                            serial_number=li.serial_number))
             owner.options.extend(li.options)
             if owner.amount is not None and li.amount:
                 owner.amount = round(owner.amount + li.amount, 2)

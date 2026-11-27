@@ -187,7 +187,8 @@ def quote_lines(session: Session, statuses: list[str] | None = None) -> list[dic
                 n += 1
                 m = ITEM_CODE.match(o.get("name") or "")
                 out.append({**common, "Line": n, "Item Code": m.group(1) if m else None,
-                            "Description": m.group(2) if m else o.get("name"), "Qty": 1, "Price": _r(o.get("price"))})
+                            "Description": m.group(2) if m else o.get("name"), "Stock No.": o.get("stock_number"),
+                            "Serial No.": o.get("serial_number"), "Qty": 1, "Price": _r(o.get("price"))})
     return out
 
 

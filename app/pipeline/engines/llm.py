@@ -51,7 +51,8 @@ DEDUCTION_KINDS = ["discount", "rebate", "cash_discount", "promo", "trade_in", "
 DEDUCTION = _obj({"label": {"type": "string"}, "amount": {"type": "number"},
                   "kind": {"type": "string", "enum": DEDUCTION_KINDS}})
 PRICE_CUTS = {"discount", "rebate", "cash_discount", "promo"}
-OPTION = _obj({"code": _n("string"), "description": {"type": "string"}, "price": _n("number")})
+OPTION = _obj({"code": _n("string"), "description": {"type": "string"}, "price": _n("number"),
+              "stock_number": _n("string"), "serial_number": _n("string")})
 MACHINE = _obj({
     "series": _n("string"), "model": _n("string"), "description": _n("string"), "quantity": _n("number"),
     "stock_number": _n("string"), "serial_number": _n("string"),
@@ -112,7 +113,9 @@ Return JSON matching the schema. Rules:
   serial_number = the machine's serial number (Serial #, Serial No., S/N, SN, PIN, VIN). Both exactly as printed, null when not printed.
 - options = attachments/implements/options with their own line and price (customer price, not list). Include
   zero-priced lines ($0.00, "N/C", "included") with price 0: they are part of the quote. Do not repeat the machine
-  itself as an option, and never put a discount, rebate, trade-in, tax or fee in options.
+  itself as an option, and never put a discount, rebate, trade-in, tax or fee in options. An option printed with
+  its own Stock # or Serial # (an attachment row in the stock / serial columns) keeps them in its stock_number /
+  serial_number, read the same way as the machine's; words in the serial column ("Hyd thumb") are its description.
 - quantity = number of identical units on the line (default 1); base_price and option prices are per unit.
 - Never return an empty machines list when the document lists priced items. When the items have no model codes
   (a handwritten list, parts, services, anything that is not a machine), return EACH priced line as its own
@@ -333,19 +336,29 @@ def _offers(raw: list | None) -> list[dict]:
     return out
 
 
+NO_ID = re.compile(r"^(?:nsn|n/?a|none|no\s+serial|tbd|-+)$", re.I)
+
+
+def _ident(v: object) -> str | None:
+    """A stock or serial number: "N" (the New/Used column) and "NSN" (no serial number) are not one."""
+    v = _clean(v)
+    return v if v and re.search(r"\d", v) and not NO_ID.match(v) else None
+
+
 def to_document(data: dict) -> ExtractedDocument:
     kind = data.get("document_kind") or "other"
     lines = []
     for m in data.get("machines") or []:
         opts = [OptionItem(name=" ".join(x for x in (_clean(o.get("code")), _clean(o.get("description"))) if x) or "option",
-                           price=o.get("price")) for o in m.get("options") or []]
+                           price=o.get("price"), stock_number=_ident(o.get("stock_number")),
+                           serial_number=_ident(o.get("serial_number"))) for o in m.get("options") or []]
         base = m.get("base_price")
         qty = m.get("quantity") or 1
         unit = None if base is None else round(base + sum(o.price or 0 for o in opts), 2)
         lines.append(LineItem(
             description=_clean(m.get("description")) or _clean(m.get("model")), series=_clean(m.get("series")),
-            model=_clean(m.get("model")), stock_number=_clean(m.get("stock_number")),
-            serial_number=_clean(m.get("serial_number")), options=opts, base_price=base, msrp=m.get("list_price"), quantity=qty,
+            model=_clean(m.get("model")), stock_number=_ident(m.get("stock_number")),
+            serial_number=_ident(m.get("serial_number")), options=opts, base_price=base, msrp=m.get("list_price"), quantity=qty,
             unit_price=unit, amount=None if unit is None else round(unit * qty, 2),
             custom_fields=custom.coerce_all(m.get("custom_fields"), "line")))
     d = data.get("dealer") or {}

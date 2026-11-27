@@ -53,6 +53,8 @@ class OptionItem(BaseModel):
 
     name: str
     price: float | None = Field(None, description="Option price, if printed")
+    stock_number: str | None = Field(None, description="Dealer stock number printed on the option's own line")
+    serial_number: str | None = Field(None, description="Serial number printed on the option's own line")
 
 
 class LineItem(BaseModel):

@@ -49,6 +49,7 @@ def is_machine(model: str | None) -> bool:
     """A real machine model (SVL75-3HFWVRCC, KX057-5R3AP), not an extended-warranty / protection code that starts
     the same way (SVL651YR = SVL65 1-year warranty) or an attachment named after its machine (KX080HYDTHUMBKIT)."""
     return (bool(model) and bool(ktc_series(model)) and not WARRANTY_CODE.search(model) and len(model) >= 4
+            and not NOT_A_MACHINE.match(normalize(model).strip().upper())  # K7910A thumb, K7876 bucket, AP-... forks
             and not re.search(r"[A-Z]{6,}", normalize(model).upper().replace("-", "")[3:]))
 
 

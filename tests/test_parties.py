@@ -131,3 +131,25 @@ def test_total_after_discount_and_down_payment_passes_the_total_check():
     assert not [i for i in validate(doc).issues if i.code == "total_mismatch"]
     doc.total = 23800
     assert any(i.code == "total_mismatch" and "down payment 5,000.00" in i.message for i in validate(doc).issues)
+
+
+def test_attachments_keep_their_own_stock_and_serial():
+    from app.pipeline.engines.llm import to_document
+    d = to_document({"document_kind": "quote", "machines": [{
+        "model": "KX040-5R1A", "base_price": 60967, "stock_number": "KX3335", "serial_number": "KBCDZ18CKS3E13335",
+        "options": [{"code": "K7910A", "description": "Hyd Thumb", "price": 3528, "stock_number": "KTH677", "serial_number": "NSN"},
+                    {"code": "312-10HA", "description": "Hex bit", "price": 850, "stock_number": "N", "serial_number": None},
+                    {"code": "K7918A", "description": "Bucket 18in", "price": 1683, "stock_number": "LPA711", "serial_number": "2520711"}]}]})
+    li = d.line_items[0]
+    assert (li.stock_number, li.serial_number) == ("KX3335", "KBCDZ18CKS3E13335")
+    assert [(o.stock_number, o.serial_number) for o in li.options] == [("KTH677", None), (None, None), ("LPA711", "2520711")]
+
+
+def test_attachment_line_moved_under_its_machine_keeps_stock_and_serial():
+    from app.pipeline.derive import tidy_items
+    from app.schemas import ExtractedDocument, LineItem
+    d = ExtractedDocument(line_items=[
+        LineItem(model="KX040-5R3A", base_price=64400, amount=64400, stock_number="KBX697", serial_number="KBCDZ18CCS3M15697"),
+        LineItem(model="K7910A", description="Hyd thumb", base_price=3600, amount=3600, stock_number="KBXTH7")])
+    tidy_items(d)
+    assert len(d.line_items) == 1 and d.line_items[0].options[0].stock_number == "KBXTH7"
