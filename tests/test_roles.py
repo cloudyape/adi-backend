@@ -43,7 +43,9 @@ def test_dealer_sees_only_own_quotes_and_no_admin_pages(client):
     assert client.get(f"/api/documents/{theirs}/file", headers=DEALER_A).status_code == 404
     for path in ("/api/review-queue", "/api/stats", "/api/analytics", "/api/records", "/api/rejected", "/api/dealers"):
         assert client.get(path, headers=DEALER_A).status_code == 403, path
-    assert client.post(f"/api/documents/{mine}/reprocess", headers=DEALER_A).status_code == 403
+    assert client.post(f"/api/documents/{mine}/reprocess", headers=DEALER_A).status_code == 200
+    assert client.post(f"/api/documents/{theirs}/reprocess", headers=DEALER_A).status_code == 404
+    assert client.delete(f"/api/documents/{mine}", headers=DEALER_A).status_code == 403
     assert client.get("/api/me", headers=DEALER_A).json()["role"] == "dealer"
     admin_ids = [d["id"] for d in client.get("/api/documents?limit=500", headers=ADMIN).json()["items"]]
     assert {mine, theirs} <= set(admin_ids)
@@ -98,3 +100,34 @@ def test_b2c_mode_needs_a_token(client, monkeypatch):
     assert client.get("/api/documents").status_code == 401
     assert client.get("/api/documents", headers=ADMIN).status_code == 401  # dev headers mean nothing here
     assert client.get("/api/health").status_code == 200
+
+
+def test_admin_cannot_edit_a_dealers_quote_and_it_stays_in_the_queue_until_decided(client):
+    doc_id = _upload(client, DEALER_A, "roles-sticky")
+    url = f"/api/documents/{doc_id}/review"
+    queue = lambda: [d["id"] for d in client.get("/api/review-queue", headers=ADMIN).json()["items"]]  # noqa: E731
+    assert doc_id not in queue()  # not sent yet
+    client.post(url, headers=DEALER_A, json={"action": "submit"})
+    data = client.get(f"/api/documents/{doc_id}", headers=ADMIN).json()["record"]["data"]
+    assert client.post(url, headers=ADMIN, json={"action": "correct", "data": data}).status_code == 403
+    assert client.post(url, headers=ADMIN, json={"action": "approve", "data": data}).status_code == 403
+    assert client.post(f"/api/documents/{doc_id}/reprocess", headers=DEALER_A).status_code == 409  # waiting for admin
+
+    client.post(url, headers=ADMIN, json={"action": "request_changes", "comment": "Fix the date"})
+    assert doc_id in queue()  # back with the dealer, still the admins' to decide
+    assert client.post(f"/api/documents/{doc_id}/reprocess", headers=DEALER_A).status_code == 200
+    assert doc_id in queue()  # reprocessed, still waiting for a decision
+    client.post(url, headers=DEALER_A, json={"action": "submit"})
+    client.post(url, headers=ADMIN, json={"action": "reject", "reason": "Other", "comment": "not ours"})
+    assert doc_id not in queue()
+    assert client.post(f"/api/documents/{doc_id}/reprocess", headers=DEALER_A).status_code == 409  # rejected
+    history = [r["action"] for r in client.get(f"/api/documents/{doc_id}", headers=DEALER_A).json()["reviews"]]
+    assert history == ["submit", "request_changes", "reprocess", "submit", "reject"]
+
+
+def test_admin_still_edits_own_uploads(client):
+    doc_id = _upload(client, ADMIN, "roles-admin-own")
+    data = client.get(f"/api/documents/{doc_id}", headers=ADMIN).json()["record"]["data"]
+    data["notes"] = "admin note"
+    r = client.post(f"/api/documents/{doc_id}/review", headers=ADMIN, json={"action": "correct", "data": data})
+    assert r.status_code == 200 and r.json()["record"]["data"]["notes"] == "admin note"
