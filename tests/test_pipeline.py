@@ -186,7 +186,8 @@ def test_freight_bill_charges_are_its_lines_and_usd_amounts_are_money():
 
     ctx = DocumentContext(None, "application/pdf", "bill.pdf", [PageInfo(1, FREIGHT_BILL, "azure")])
     d = RulesEngine().extract(ctx, DocType.INVOICE).document
-    assert [(li.model, li.description, li.amount) for li in d.line_items] == [(None, "Freight Charges Fixed Cost", 1450.0)]
+    assert [(li.model, li.description, li.amount) for li in d.line_items] == [
+        ("SVL97-3", "SVL97-3 Skid Steer", None), (None, "Freight Charges Fixed Cost", 1450.0)]
     assert d.total == 1450.0 and d.other_charges is None  # the charge is the line, not a fee on top
 
 

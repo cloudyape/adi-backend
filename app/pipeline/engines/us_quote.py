@@ -169,6 +169,7 @@ def parse_items(lines: list[str], fees_as_items: bool = False) -> USParse:
     options_budget = 0
     started = False
     skip_next_amounts = False
+    table_seen = False  # passed the item table's column headings
     extend_option = 0  # unpriced lines right after a priced attachment continue its name
     cont_target: LineItem | OptionItem | None = None  # the priced line whose description may wrap onto the next lines
     cont_left = 0
@@ -209,6 +210,7 @@ def parse_items(lines: list[str], fees_as_items: bool = False) -> USParse:
             pending = []
             continue
         if len({m.group(0).lower() for m in HEADER.finditer(line)}) >= 2 and not STOCK_LINE.search(line) and not machine_models(line):
+            table_seen = True
             continue
         if vals:
             started = True
@@ -272,6 +274,12 @@ def parse_items(lines: list[str], fees_as_items: bool = False) -> USParse:
             continue
         # unpriced line
         if FINANCE.search(line) and not machine_models(line):
+            continue
+        if fees_as_items and table_seen and (mm := machine_models(line)) and not TOTALISH.search(line):
+            # The machine a freight bill hauls ("12000 lbs SVL97-3 Skid Steer"): a line of its own, without a price
+            desc = re.sub(r"^\s*(?:[lI]bs?|kgs?|pounds)\b\.?\s*", "", _clean_desc(line), flags=re.I)
+            out.items.append(LineItem(description=desc or mm[0], model=mm[0], quantity=1.0))
+            pending = []
             continue
         if needs_desc is not None and re.search(r"[A-Za-z]{3}", line) and not NOISE_OPTION.match(line):
             text = _clean_desc(line)

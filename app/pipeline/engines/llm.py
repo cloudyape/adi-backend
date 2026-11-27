@@ -120,7 +120,10 @@ Return JSON matching the schema. Rules:
 - quantity = number of identical units on the line (default 1); base_price and option prices are per unit.
 - Never return an empty machines list when the document lists priced items. When the items have no model codes
   (a handwritten list, parts, services, anything that is not a machine), return EACH priced line as its own
-  machine: model null, description = the item as written, base_price = its price, no options.
+  machine: model null, description = the item as written, base_price = its price, no options. A freight or
+  delivery bill lists the machine it hauls as its own machine (model, description, base_price null) and each
+  charge as another machine (model null, "Freight Charges", base_price = the charge); never put the charge on the
+  hauled machine.
 - Capture EVERY line of the item table, top to bottom: the machine, then every attachment, implement, kit, bucket,
   fork, coupler, thumb, telematics, warranty, protection plan and $0 / "Included" line as options of the machine
   above them. A line whose code starts like the machine's model (e.g. "K7910A KX040 HYD THUMB KIT") is an
