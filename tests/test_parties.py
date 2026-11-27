@@ -153,3 +153,16 @@ def test_attachment_line_moved_under_its_machine_keeps_stock_and_serial():
         LineItem(model="K7910A", description="Hyd thumb", base_price=3600, amount=3600, stock_number="KBXTH7")])
     tidy_items(d)
     assert len(d.line_items) == 1 and d.line_items[0].options[0].stock_number == "KBXTH7"
+
+
+def test_customer_address_is_the_billing_or_shipping_address_printed_first():
+    from app.pipeline.address import customer_address
+
+    text = ("Customer Name: CASTLEGATE BUILDING CORP Contact: AP BUNNY\n"
+            "Billing Address: 5700 CASTLEGATE AVENUE Phone: 239-260-4600\n"
+            "DAVIE Florida 33331 Email: payables@castlegate.example\n"
+            "Shipping Address: 12 HARBOR ROAD\nNAPLES FL 34102\n")
+    assert customer_address(text) == "5700 CASTLEGATE AVENUE, DAVIE Florida 33331"
+    ship_first = "Ship To:\nSample Farms LLC\n12 Oak Rd\nColumbus, OH 43004\nBill To: 9 Elm St, Dayton OH 45402"
+    assert customer_address(ship_first, "Sample Farms LLC") == "12 Oak Rd, Columbus, OH 43004"
+    assert customer_address("Bill To: Sample Farms LLC\nQty Item Amount") is None

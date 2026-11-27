@@ -22,7 +22,7 @@ from app.pipeline.engines.base import Engine, EngineResult, EngineUnavailable
 from app.pipeline.engines.llm import AzureOpenAIEngine
 from app.pipeline.engines.rules import LocalOcrRulesEngine, RulesEngine
 from app.pipeline import dealers as dealer_registry
-from app.pipeline.address import customer_state, has_options_section
+from app.pipeline.address import customer_address, customer_state, has_options_section
 from app.pipeline.parties import fill_identifiers, fix_bill_to
 from app.pipeline.engines.us_quote import is_us
 from app.pipeline import custom
@@ -249,6 +249,9 @@ class Orchestrator:
                 if note := dealer_registry.apply(result.document, ctx.cache["dealers"], first):
                     result.warnings.append(note)
             result.document.has_options_section = has_options_section(ctx.cache.get("azure_text") or ctx.text)
+            buyer = result.document.buyer
+            if addr := customer_address(ctx.cache.get("azure_text") or ctx.text, buyer.name):
+                buyer.address = addr  # the Billing / Shipping address printed first
             if not result.document.buyer.state:
                 result.document.buyer.state = customer_state(ctx.cache.get("azure_text") or ctx.text)
             result.warnings.extend(derive(result.document))

@@ -48,3 +48,39 @@ def customer_state(text: str) -> str | None:
     if len(found) >= 2 and found[1] != found[0]:
         return found[1]  # the first is usually the dealer's letterhead
     return None
+
+
+BILL_SHIP = re.compile(r"\b(?:bill(?:ing)?|ship(?:ping)?)\s*(?:to|address)\b\s*[:\-]?\s*", re.I)
+# another label further along the same line ("... Phone: 239-260-4600") ends the address part of that line
+NEXT_LABEL = re.compile(r"\s{3,}|\s(?=[A-Z][A-Za-z.#/]{1,24}:)|\s(?=(?:phone|tel|fax|e-?mail|contact|attn)\b)", re.I)
+
+
+def _squash(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def customer_address(text: str, name: str | None = None) -> str | None:
+    """The customer's address from the first Billing Address / Bill To / Shipping Address / Ship To block,
+    whichever is printed first, on one line ("5700 Castlegate Avenue, Davie Florida 33331").
+    None unless the block ends in a City ST ZIP within a few lines."""
+    lines = [ln for ln in (text or "").splitlines() if ln.strip()]
+    for i, line in enumerate(lines):
+        m = BILL_SHIP.search(line)
+        if not m:
+            continue
+        parts: list[str] = []
+        for j, ln in enumerate(lines[i:i + 5]):
+            if j:
+                if BILL_SHIP.search(ln) or re.match(r"^\s*[A-Za-z][A-Za-z ./#]{1,24}:", ln):
+                    break  # the next labelled field
+                ln = ln.strip()
+            else:
+                ln = ln[m.end():]
+            ln = NEXT_LABEL.split(ln, 1)[0].strip(" ,;|")
+            if not ln or (name and _squash(ln) == _squash(name)):
+                continue
+            parts.append(ln)
+            if CITY_ST_ZIP.search(ln.upper()):
+                return ", ".join(parts)
+        return None  # the first block decides; it has no readable address
+    return None

@@ -133,7 +133,8 @@ Return JSON matching the schema. Rules:
   cash down, down payment, deposit -> "down_payment" (a payment, not a price cut); loan payoff -> "payoff".
   Amounts printed as (1,000.00), -1,000.00 or $-1,000 are reductions. "Total Cash Price" is a TOTAL, not a deduction.
 - customer.state = the two-letter state of the customer's address. customer.address = the customer's full
-  address on one line; customer.phone, customer.email and customer.website as printed for the customer (Cell,
+  address on one line; when both a Billing Address (Bill To) and a Shipping Address (Ship To) are printed, use
+  the one printed first; customer.phone, customer.email and customer.website as printed for the customer (Cell,
   Home, Work phone; E-mail). Never copy the dealer's contact details into the customer, or the other way round.
 - Features or attachments listed under a machine WITHOUT their own price, printed or handwritten (e.g. "Open station",
   "18\" bucket", "Hyd thumb", "Quick coupler", "4 way angle blade"), are options with price 0, one per item, in the
