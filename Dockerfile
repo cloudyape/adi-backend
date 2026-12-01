@@ -5,7 +5,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
-ENV ADI_STORAGE_DIR=shouldnt it be inside blobstorage?
+ENV ADI_STORAGE_DIR=/data/storage
 
 VOLUME ["/data"]
 EXPOSE 8000

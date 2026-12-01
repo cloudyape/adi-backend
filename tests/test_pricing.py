@@ -141,7 +141,7 @@ def test_price_file_upload_recalculates_existing_quotes(client):
 def test_template_rows_with_zero_cost_are_ignored():
     from pathlib import Path
 
-    data = (Path(__file__).resolve().parents[2] / "docs" / "price-file-template.csv").read_bytes()
+    data = (Path(__file__).resolve().parents[1] / "docs" / "price-file-template.csv").read_bytes()
     p = parse_price_file(data, "price-file-template.csv")
     assert p.entries == []  # placeholders only: nothing that would produce a fake 100% margin
 
