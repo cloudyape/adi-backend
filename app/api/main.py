@@ -13,7 +13,7 @@ from sqlalchemy import Integer, and_, cast, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app import compare, settings_store, tuning, worker
-from app.auth import ADMIN, User, authenticate, current_user
+from app.auth import ADMIN, WORKER, User, authenticate, current_user
 from app.config import get_settings
 from app.db import get_session, init_db
 from app.ingestion.graph import GraphNotConfigured
@@ -121,16 +121,16 @@ def doc_detail(d: Document) -> dict:
 
 
 def _load_for(session: Session, doc_id: int, user: User) -> Document:
-    """The quote, if this user may see it: admins see all, a dealer only their own (others look like 404)."""
+    """The quote, if this user may see it: admins see all, a worker only their own (others look like 404)."""
     d = _load(session, doc_id)
     if not user.is_admin and d.owner_id != user.id:
         raise HTTPException(404, "document not found")
     return d
 
 
-def _dealers_quote(d: Document, user: User) -> bool:
-    """A quote a dealer uploaded: an admin may approve, reject or ask for corrections, but not edit it."""
-    return d.owner_role == "dealer" and d.owner_id != user.id
+def _workers_quote(d: Document, user: User) -> bool:
+    """A quote a worker uploaded: an admin may approve, reject or ask for corrections, but not edit it."""
+    return d.owner_role == WORKER and d.owner_id != user.id
 
 
 def _load(session: Session, doc_id: int) -> Document:
@@ -233,8 +233,8 @@ def list_documents(
     if not user.is_admin:
         stmt = stmt.where(Document.owner_id == user.id)
     if queue:
-        # The admins' queue: every quote a dealer has sent stays here until an admin approves or rejects it
-        # (also while it is back with the dealer for corrections, or being reprocessed), plus the admins' own
+        # The admins' queue: every quote a worker has sent stays here until an admin approves or rejects it
+        # (also while it is back with the worker for corrections, or being reprocessed), plus the admins' own
         # uploads that need a look.
         sent = select(ReviewAction.id).where(ReviewAction.document_id == Document.id, ReviewAction.action == "submit").exists()
         stmt = stmt.where(or_(
@@ -303,7 +303,7 @@ async def upload(files: list[UploadFile] = File(...), session: Session = Depends
 def reprocess(doc_id: int, force: bool = False, session: Session = Depends(get_session),
               user: User = Depends(current_user)) -> dict:
     """Extract the quote again with the active settings version. An approved quote needs force=true.
-    A dealer may reprocess their own quote unless it is approved, rejected or waiting for an admin's decision."""
+    A worker may reprocess their own quote unless it is approved, rejected or waiting for an admin's decision."""
     d = _load_for(session, doc_id, user)
     if not user.is_admin and d.status in (DocStatus.APPROVED, DocStatus.REJECTED, DocStatus.UNDER_REVIEW):
         raise HTTPException(409, f"this quote is {d.status.replace('_', ' ')}; it can't be reprocessed now")
@@ -375,11 +375,11 @@ def export_rejected(request: Request, reason: str | None = None, q: str | None =
 
 
 ADMIN_ACTIONS = {"approve", "reject", "correct", "request_changes"}
-DEALER_ACTIONS = {"submit"}  # send for review
+WORKER_ACTIONS = {"submit"}  # send for review
 
 
 class ReviewIn(BaseModel):
-    action: str  # admin: approve | reject | correct | request_changes; dealer: submit
+    action: str  # admin: approve | reject | correct | request_changes; worker: submit
     reviewer: str | None = None
     comment: str | None = None
     reason: str | None = None  # required to reject
@@ -389,15 +389,15 @@ class ReviewIn(BaseModel):
 @app.post("/api/documents/{doc_id}/review")
 def submit_review(doc_id: int, body: ReviewIn, session: Session = Depends(get_session),
                   user: User = Depends(current_user)) -> dict:
-    allowed = ADMIN_ACTIONS if user.is_admin else DEALER_ACTIONS
+    allowed = ADMIN_ACTIONS if user.is_admin else WORKER_ACTIONS
     if body.action not in allowed:
-        raise HTTPException(403 if body.action in ADMIN_ACTIONS | DEALER_ACTIONS else 422,
+        raise HTTPException(403 if body.action in ADMIN_ACTIONS | WORKER_ACTIONS else 422,
                             "action must be one of: " + ", ".join(sorted(allowed)))
     doc = _load_for(session, doc_id, user)
-    if user.is_admin and _dealers_quote(doc, user):
+    if user.is_admin and _workers_quote(doc, user):
         if body.action == "correct":
-            raise HTTPException(403, "only the dealer can change their quote: ask for corrections instead")
-        body.data = None  # approve / reject / ask for corrections decide on the dealer's data as it is
+            raise HTTPException(403, "only the worker can change their quote: ask for corrections instead")
+        body.data = None  # approve / reject / ask for corrections decide on the worker's data as it is
     try:
         review(session, doc_id, body.action, user.label if get_settings().auth_mode != "local" or not body.reviewer
                else body.reviewer, body.comment, body.data, body.reason)

@@ -1,4 +1,4 @@
-"""Who is calling, and what their role may do. Two roles: admin (everything) and dealer (their own quotes only).
+"""Who is calling, and what their role may do. Two roles: admin (everything) and worker (their own quotes only).
 
 Mirrors the dashboard's MSAL setup: the browser signs in with Azure AD B2C and sends the access token; the roles
 come from a claim in it (extension_groups by default). In local mode there is no sign-in and the dashboard says
@@ -14,7 +14,7 @@ from fastapi import HTTPException, Request
 
 from app.config import get_settings
 
-ADMIN, DEALER = "admin", "dealer"
+ADMIN, WORKER = "admin", "worker"
 
 
 @dataclass(frozen=True)
@@ -22,7 +22,7 @@ class User:
     id: str
     email: str | None
     name: str | None
-    role: str  # admin | dealer
+    role: str  # admin | worker
 
     @property
     def is_admin(self) -> bool:
@@ -33,9 +33,9 @@ class User:
         return self.name or self.email or self.id
 
 
-# What a dealer may call (method, path). Everything else is admin-only. Ownership of a quote is checked in the
-# endpoints themselves: a dealer only ever sees the quotes they uploaded.
-DEALER_ALLOWED = [
+# What a worker may call (method, path). Everything else is admin-only. Ownership of a quote is checked in the
+# endpoints themselves: a worker only ever sees the quotes they uploaded.
+WORKER_ALLOWED = [
     ("GET", r"/api/health"), ("GET", r"/api/me"), ("GET", r"/api/config"), ("GET", r"/api/settings"),
     ("GET", r"/api/documents"), ("GET", r"/api/documents/\d+"), ("GET", r"/api/documents/\d+/file"),
     ("POST", r"/api/documents/upload"), ("POST", r"/api/documents/\d+/review"), ("POST", r"/api/documents/\d+/reprocess"),
@@ -43,8 +43,8 @@ DEALER_ALLOWED = [
 OPEN = {"/api/health"}
 
 
-def dealer_may(method: str, path: str) -> bool:
-    return any(m == method and re.fullmatch(p, path) for m, p in DEALER_ALLOWED)
+def worker_may(method: str, path: str) -> bool:
+    return any(m == method and re.fullmatch(p, path) for m, p in WORKER_ALLOWED)
 
 
 @lru_cache
@@ -69,10 +69,10 @@ def user_from_claims(claims: dict) -> User:
     roles = _roles(claims, s.auth_roles_claim)
     if s.auth_admin_role.lower() in roles:
         role = ADMIN
-    elif s.auth_dealer_role.lower() in roles:
-        role = DEALER
+    elif s.auth_worker_role.lower() in roles:
+        role = WORKER
     else:
-        raise HTTPException(403, "your account has no dealer or admin role")
+        raise HTTPException(403, "your account has no worker or admin role")
     emails = claims.get("emails")
     email = (emails[0] if isinstance(emails, list) and emails else None) or claims.get("email") \
         or claims.get("preferred_username")
@@ -101,7 +101,8 @@ def _verify(token: str) -> dict:
 def _local_user(request: Request) -> User:
     # the role from .env (ADI_AUTH_LOCAL_ROLE); tests may act as another user with X-Dev-Role / X-Dev-User
     role = (request.headers.get("x-dev-role") or get_settings().auth_local_role or ADMIN).strip().lower()
-    if role not in (ADMIN, DEALER):
+    role = WORKER if role == "dealer" else role  # the role's old name, still in older .env files
+    if role not in (ADMIN, WORKER):
         raise HTTPException(403, "unknown role")
     email = (request.headers.get("x-dev-user") or f"{role}@local").strip()[:320]
     return User(id=f"local:{email.lower()}", email=email, name=request.headers.get("x-dev-name") or None, role=role)
@@ -119,8 +120,8 @@ def authenticate(request: Request) -> User | None:
         if not header.lower().startswith("bearer "):
             raise HTTPException(401, "sign in first")
         user = user_from_claims(_verify(header[7:].strip()))
-    if not user.is_admin and not dealer_may(request.method, path):
-        raise HTTPException(403, "dealers can't do this")
+    if not user.is_admin and not worker_may(request.method, path):
+        raise HTTPException(403, "workers can't do this")
     request.state.user = user
     return user
 

@@ -25,6 +25,7 @@ def init_db() -> None:
 
     Base.metadata.create_all(engine)
     add_missing_columns()
+    rename_roles()
     from app import settings_store
 
     with SessionLocal() as session:
@@ -55,6 +56,14 @@ def add_missing_columns() -> list[str]:
                 conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{col.name}" {col_type}'))
                 added.append(f"{table.name}.{col.name}")
     return added
+
+
+def rename_roles() -> None:
+    """The worker role was called dealer: move quotes uploaded under the old name to the new one."""
+    from sqlalchemy import text
+
+    with engine.begin() as conn:
+        conn.execute(text("UPDATE documents SET owner_role = 'worker' WHERE owner_role = 'dealer'"))
 
 
 @contextmanager

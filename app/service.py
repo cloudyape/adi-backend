@@ -414,7 +414,7 @@ def _review(session: Session, doc_id: int, action: str, reviewer: str | None, co
         apply_dealer_costs(corrected, cost_lookup(session))  # cleared margins are recalculated from dealer cost
         report = validate(corrected, 1.0)
         doc.confidence = report.score
-        # a dealer's own edits are not a verification; an admin's corrections are
+        # a worker's own edits are not a verification; an admin's corrections are
         _upsert_record(session, doc, corrected, verified_by=None if action == "submit" else reviewer or "reviewer")
     if action == "approve":
         if doc.record is None:

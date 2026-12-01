@@ -77,8 +77,8 @@ class Settings(BaseSettings):
     # Two independent reads (rules and LLM) must agree before auto-accepting a quote of this many pages or more (0 = off)
     cross_check_min_pages: int = 1
 
-    # --- Sign-in and roles (dealer / admin) ---
-    # "local": no sign-in; everyone is ADI_AUTH_LOCAL_ROLE (admin or dealer). Only for a machine nobody else can
+    # --- Sign-in and roles (worker / admin) ---
+    # "local": no sign-in; everyone is ADI_AUTH_LOCAL_ROLE (admin or worker). Only for a machine nobody else can
     # reach. "b2c": every request carries an Azure AD B2C access token (MSAL), checked here.
     auth_mode: str = "local"
     auth_local_role: str = "admin"
@@ -87,7 +87,7 @@ class Settings(BaseSettings):
     auth_audience: str | None = None  # the API app's client ID (comma-separated if several)
     auth_roles_claim: str = "extension_groups"  # claim holding the user's roles / groups
     auth_admin_role: str = "Admin"
-    auth_dealer_role: str = "Dealer"
+    auth_worker_role: str = "Worker"
 
 
 @lru_cache
