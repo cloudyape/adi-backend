@@ -75,6 +75,31 @@ JUNK_OPTION = re.compile(r"^\s*(\d+\s+)?(serial(\s*(no\.?|number|#))?|s/?n|stock
                          r"qty|item|description|price|amount|n/?a)\s*[:#]?\s*[A-Z0-9-]*\s*$|^[\W\d\s]*$", re.I)
 
 
+# Column headings, finance / payment wording and page furniture that a table reader can mistake for an option line
+NOT_AN_OPTION = re.compile(
+    r"\b(list\s*price|sale\s*price|sell(?:ing)?\s*price|cash\s+with\s+order|good\s+th(?:ru|rough)|quote\s*#|"
+    r"finance\s+(?:options|details|pricing)|payments?\b|printed\s*:|page\s+\d+\s+of|description\s+quantity|"
+    r"additional\s+charges|signature|sub-?\s?total|sales\s+tax|grand\s+total|apr\b|amount\s+financed|"
+    r"est\.?\s+monthly|purchase\s+type)\b|^\W*(engine|rebates?|discounts?|options?|accessories|"
+    r"included|total|price|quantity)\W*$", re.I)
+
+
+def _looks_garbled(name: str) -> bool:
+    """OCR debris rather than an item: "965-166/ bide 3, FO°, Lo I Geh, Cabs 74 B be" (odd symbols, few real words)."""
+    odd = len(re.findall(r"[^A-Za-z0-9\s\-/\"'.,#&():+%*]", name))
+    return len(name) > 25 and odd >= 3
+
+
+def clean_option_name(name: str) -> str | None:
+    """The option's name without headings or totals read onto its line; None when nothing of an option is left."""
+    m = NOT_AN_OPTION.search(name)
+    if m:
+        if m.start() < 6:
+            return None
+        name = name[:m.start()].strip(" ,;:$-|")  # "AP-BR560 HYDRAULIC BREAKER ... Customer Signature Yes No"
+    return None if _looks_garbled(name) or not re.search(r"[A-Za-z]", name) else name
+
+
 def _same_option(o: OptionItem, name: str, price: float | None) -> bool:
     """'36" Low Profile Tooth Bucket' and 'AP-CL136LT 36" Low Profile Tooth Bucket' at the same price."""
     a, b = (re.sub(r"[^a-z0-9]", "", (x or "").lower()) for x in (o.name, name))
@@ -92,6 +117,8 @@ def tidy_items(doc: ExtractedDocument) -> list[str]:
         return notes
     kept: list[LineItem] = []
     for li in doc.line_items:
+        for o in li.options:
+            o.name = (clean_option_name(o.name) or "") if o.name else o.name
         li.options = [o for o in li.options if o.name and not JUNK_OPTION.match(o.name)
                       and not (o.price in (None, 0) and SERIAL_ONLY.match(o.name))]
         machine = is_machine(li.model)

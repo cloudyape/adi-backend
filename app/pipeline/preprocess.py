@@ -410,7 +410,9 @@ def analyze(path: Path, mime_type: str, filename: str, ocr_cache: list[str] | No
 
         with pdfplumber.open(str(path)) as pdf:
             for i, page in enumerate(pdf.pages, start=1):
-                text = page.extract_text(layout=False) or ""
+                # x_tolerance 1.5 (default 3): tightly set PDFs otherwise lose their spaces ("CustomerName:
+                # PattersonFamilyRanch" instead of "Customer Name: Patterson Family Ranch")
+                text = page.extract_text(layout=False, x_tolerance=1.5) or ""
                 form = form_fields_text(page)
                 if form:  # fillable PDF: typed values live in form fields, not the page text
                     text = f"{text}\n{form}" if text.strip() else form

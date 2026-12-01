@@ -67,8 +67,15 @@ def normalize(text: str) -> str:
     return re.sub(r"[‐‑‒–—]", "-", text)
 
 
+SPLIT_MODEL = re.compile(r"\b(SVL|SSV|SCL|KX)\s+(\d{2,3}-\d)")  # "SVL 75-3HFWVRCC": OCR split the model
+# Dash variant with OCR letters: KX040-5RIA -> KX040-5R1A, SVL65-2SHFWRCL -> ...RCC is left alone (can't know)
+OCR_VARIANT = re.compile(r"\b(KX\d{3}-\d)R([IL])(A|AP|T|TP)?\b")
+
+
 def repair_models(text: str) -> str:
-    """OCR letters in a model's digits back to digits (RS40R41 -> R540R41) when the run already has a digit."""
+    """OCR damage in model numbers: letters among a model's digits back to digits (RS40R41 -> R540R41) when the run
+    already has a digit, a space inside the model removed (SVL 75-3 -> SVL75-3), and I/L for 1 in an excavator's
+    variant (KX040-5RIA -> KX040-5R1A)."""
 
     def fix(m: re.Match) -> str:
         run = m.group(2)
@@ -76,13 +83,24 @@ def repair_models(text: str) -> str:
             return m.group(0)
         return m.group(0).replace(run, run.translate(OCR_DIGITS), 1)
 
+    text = re.sub(r"\bSUL(?=\d{2})", "SVL", SPLIT_MODEL.sub(r"\1\2", text))  # OCR read V as U
+    text = OCR_VARIANT.sub(lambda m: f"{m.group(1)}R1{m.group(3) or ''}", text)
     return OCR_MODEL.sub(fix, text)
+
+
+# A dealer stock number that looks like a model: prefix + bare digits, no variant (KX3653, SVL032, SVL289)
+STOCK_LIKE = re.compile(r"^(?:KX\d{4}|SVL\d{3}|SSV\d{3}|SCL\d{4,})$")
+AFTER_KUBOTA = re.compile(r"\bKUBOTA\s+([A-Z]{0,4}\d{2,5}[A-Z0-9]*(?:-[A-Z0-9]+)?)\b")
+
+
+def _real_model(model: str) -> bool:
+    return "-" in model or bool(re.search(r"\d[A-Z]", model))
 
 
 def machine_models(text: str) -> list[str]:
     """Distinct machine model numbers in order of appearance, longest variant kept."""
     found: list[str] = []
-    for m in MACHINE_MODEL.finditer(repair_models(normalize(text)).upper()):
+    for m in MACHINE_MODEL.finditer(repair_models(normalize(text).upper())):  # upper first: "Kxo57-5r3ap"
         model = m.group(0)
         prefix, digits = m.group(1), m.group(2)
         run = re.match(r"\d+", model[len(prefix):].lstrip("-")).group(0)
@@ -96,6 +114,14 @@ def machine_models(text: str) -> list[str]:
                 found[i] = model
         else:
             found.append(model)
+    if any(_real_model(f) for f in found):  # a dealer stock number next to the real model isn't a model
+        found = [f for f in found if not STOCK_LIKE.match(f)]
+    if not found:  # a model printed after the make that the series patterns don't know: "Kubota L47", "Kubota 4520P"
+        for m in AFTER_KUBOTA.finditer(normalize(text).upper()):
+            model = m.group(1)
+            if not NOT_A_MACHINE.match(model) and not VIN_LIKE.match(model) and len(model) <= 16:
+                found.append(model)
+                break
     return found
 
 

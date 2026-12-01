@@ -41,7 +41,8 @@ SUBTOTAL_LABEL = tuning.pattern("subtotal_label", "Subtotal labels", _LBL, "(", 
     r"total\s+taxable"], ")")
 TAX_LABEL = tuning.pattern("tax_label", "Tax total labels", _LBL, "(", [
     r"total\s+tax", r"sales\s+tax", r"tax\s+amount", r"\bvat\b", r"total\s+vat"], ")")
-DISCOUNT_LABEL = tuning.pattern("discount_label", "Discount row labels", _LBL, r"\b(", [r"discount", r"less"],
+DISCOUNT_LABEL = tuning.pattern("discount_label", "Discount row labels", _LBL, r"\b(", [r"discount",
+                                r"less(?!\s+(?:amount\s+owed|lien|pay\s*-?off|trade|down))"],
                                 r")\b(?!\s*(?:sub[\s-]*total|price|pricing))")
 SHIPPING_LABEL = tuning.pattern("shipping_label", "Shipping labels", _LBL, r"\b(", [
     r"shipping", r"freight", r"delivery\s+charges?", r"packing\s*(&|and)?\s*forwarding"],
@@ -234,6 +235,10 @@ def dms_number(text: str) -> str | None:
     return None
 
 
+NOT_THE_TOTAL = re.compile(r"trade|allowance|owed|owing|pay\s*-?off|down\s*payment|financ|of\s+payments|insurance|"
+                          r"tendered", re.I)
+
+
 class RulesEngine:
     name = "rules"
     tier = 1
@@ -250,7 +255,10 @@ class RulesEngine:
         dayfirst = False  # US documents write dates month-first (02/11/2026 = Feb 11)
 
         doc.document_number = self._doc_number(text, doc.document_type) or dms_number(text)
-        date_text = re.sub(r"(expir\w*|valid\w*|due|delivery|inquiry|ship(?:ping)?|order|printed|birth)\s*date", "_", text, flags=re.I)
+        # hide other dates' labels ("Expiration Date", "Valid Until Date"), but not prose that happens to end in "valid":
+        # "All quotes are only valid Date 5/15/2026" (two columns read as one line) is the quote date
+        date_text = re.sub(r"(expir\w*|validity|valid\s+(?:until|thru|through|to)|due|delivery|inquiry|ship(?:ping)?|order|printed|birth)"
+                           r"\s*date", "_", text, flags=re.I)
         doc.document_date = self._labeled_date(date_text, DATE_LABEL.source, dayfirst)
         doc.due_date = self._labeled_date(text, DUE_DATE_LABEL.source, dayfirst)
         doc.valid_until = self._labeled_date(text, VALID_UNTIL_LABEL.source, dayfirst)
@@ -298,12 +306,37 @@ class RulesEngine:
         for fld in ("total", "subtotal", "tax_total"):
             if fld in totals:
                 setattr(doc, fld, totals[fld])
+        if "total" not in totals and doc.total is not None and doc.total == totals.get("subtotal"):
+            doc.total = None  # the generic guess was the labelled subtotal ("Total of New Equipment"): derive the total
         doc.other_charges = charges["fees"] or None
         doc.trade_in = charges["trade_in"] or None
         table_cuts = round(sum(a for _label, a in parsed.deductions), 2)
-        if charges["incentives"] or table_cuts:
+        if not charges["incentives"] and not table_cuts and parsed.line_discounts:
+            doc.discount_total = parsed.line_discounts  # a Discount column on the item lines
+        if crystal := us_quote.transaction_summary(raw_lines):
+            doc.subtotal, doc.total = crystal["subtotal"], crystal["total"]
+            doc.trade_in = crystal.get("trade") or doc.trade_in
+            doc.discount_total = crystal["discount"] or None
+            doc.tax_total, doc.other_charges = crystal["tax"] or None, crystal["fee"] or None
+            machine = next((li for li in doc.line_items if li.model), None)
+            for name, price in crystal["options"]:
+                if machine is not None and not any(name.lower() in (o.name or "").lower() for o in machine.options):
+                    machine.options.append(OptionItem(name=name, price=price))
+        elif summary := us_quote.quote_tool_summary(raw_lines):
+            for fld in ("subtotal", "tax_total", "total", "discount_total"):
+                if fld in summary:
+                    setattr(doc, fld, summary[fld])
+        elif charges["incentives"] or table_cuts:
             # labelled discounts / rebates anywhere, plus unlabelled negative lines in the item table, both subtracted
             doc.discount_total = round((charges["incentives"] or 0) + (0 if charges["incentives"] >= table_cuts else table_cuts), 2)
+        # A tax or fee total larger than 30% of the deal is another amount read under a tax / fee label
+        deal = doc.subtotal or doc.total or sum(li.amount or 0 for li in doc.line_items) or None
+        if deal:
+            for fld in ("tax_total", "other_charges"):
+                v = getattr(doc, fld)
+                if v and v > 0.3 * deal:
+                    setattr(doc, fld, None)
+                    warnings.append(f"{fld.replace('_', ' ')} {v:,.2f} is too large for a {deal:,.2f} deal: left empty")
         if parsed.notes:
             doc.notes = "; ".join(filter(None, [doc.notes, *parsed.notes]))
         doc.currency = doc.currency or "USD"
@@ -322,12 +355,35 @@ class RulesEngine:
         order = [labels.get(doc_type)] if doc_type in labels else []
         order += [p for t, p in labels.items() if t != doc_type]
         order.append(r"(?:quote\s*id|document\s*(?:no\.?|number|#))")
+        # "SALESMAN ... INVOICE" over "RTM 07/18/2026 10:49:25 NO. 59791E": the label split over two lines
+        order.append(r"\binvoice[^\S\n]*\n[^\n]*?\bno\.")
         for label in filter(None, order):
             for m in re.finditer(label + DOC_NO_VALUE, text, re.I):
                 value = m.group(1).rstrip(".-/")
-                if not re.search(r"\d", value) or re.fullmatch(DATE_TOKEN, value) or re.fullmatch(r"[A-Z0-9]{1,4}-0", value, re.I):
-                    continue  # no digits, a date, or an empty-template placeholder like "100-0"
+                if len(value) <= 2:  # "Account No  Phone No  Inv No 03": a column header, the values on the next line
+                    value = RulesEngine._column_value(text, m) or value
+                if (not re.search(r"\d", value) or re.fullmatch(DATE_TOKEN, value) or re.fullmatch(r"[A-Z0-9]{1,4}-0", value, re.I)
+                        or len(value) <= 2):
+                    continue  # no digits, a date, an empty-template placeholder like "100-0", or a 2-digit code
+                more = re.match(r"(,?\s[A-Za-z]{2,}-\d{3,})\b", text[m.end():])
+                if more:  # "Q-0626-CAIRO, GA-044137", "Inv-20260619-Scott luis-42990": the number goes on
+                    value += more.group(1)
                 return value
+        return None
+
+    @staticmethod
+    def _column_value(text: str, m: re.Match) -> str | None:
+        """The value under a label in a row of column headings: the label is the k-th "No / # / Number" heading on
+        its line, so the value is the k-th token on the next line."""
+        start = text.rfind("\n", 0, m.start()) + 1
+        end = text.find("\n", m.end())
+        if end < 0:
+            return None
+        header = text[start:m.end()]
+        k = len(re.findall(r"\b(?:no\.?|number|#)(?=\s|$)", header, re.I)) - 1
+        nxt = text[end + 1:].split("\n", 1)[0].split()
+        if 0 <= k < len(nxt) and re.search(r"\d", nxt[k]) and len(nxt[k]) >= 4:
+            return nxt[k]
         return None
 
     @staticmethod
@@ -409,6 +465,8 @@ class RulesEngine:
                 continue
             for field_name, pat in total_patterns():
                 if re.search(pat, low):
+                    if field_name in ("total", "subtotal") and (not nums[-1] or NOT_THE_TOTAL.search(low)):
+                        break  # "Total Trade Allowance $0.00", "Total Down Payment": never the quote's total
                     if field_name == "total" or getattr(doc, field_name) is None:
                         if field_name == "total" and doc.total is not None:
                             break
@@ -418,7 +476,8 @@ class RulesEngine:
                         setattr(doc, field_name, val)
                     break
             else:
-                if doc.total is None and re.match(r"^\s*total\b", low) and not re.search(r"qty|quantity", low):
+                if (doc.total is None and re.match(r"^\s*total\b", low) and not re.search(r"qty|quantity", low)
+                        and nums[-1] and not NOT_THE_TOTAL.search(low)):
                     doc.total = nums[-1]
         if doc.subtotal is not None and doc.total is not None and doc.subtotal > doc.total and doc.discount_total is None:
             doc.subtotal, doc.total = doc.total, doc.subtotal

@@ -9,8 +9,8 @@ from app.pipeline.engines.llm import SYSTEM
 ORIGINAL = {
     'fee': ('\\b(doc(?:ument(?:ation)?)?\\.?\\s*fee|doc/setup|title\\s*(?:fee|tax)?|ucc\\b|cit\\b|processing\\s+fee|temp\\s+tag|filing\\s+fee|setup\\s+fee|delivery(?:\\s+charge)?|freight|registration|admin(?:istrative)?\\s+fee|credit\\s+card\\s+fee|[a-z]+\\s+fee)', 34),
     'trade_in': ('(?<!/)\\b(trade[\\s-]?in(?!\\s+totals?:\\s*\\$0)|trade\\s+(?:allowance|offer|value)|net\\s+trade|less\\s+lien)\\b|^\\s*used\\b', 34),
-    'discount': ('\\b(total\\s*adjustments?|incentive|rebate|(?:[a-z]+\\s+)?discount\\b(?!\\s*(?:net|sub[\\s-]*total|price|total|pricing))|manufacturer\\s+credit|mfg\\s+credit)', 34),
-    'customer_label': ("\\b(?:customer\\s*name|customer|sold\\s*to|bill(?:ed)?\\s*to|purchaser(?:'s)?\\s*name|purchaser|buyer)\\s*[:#]\\s*", 34),
+    'discount': ('\\b(total\\s*adjustments?|total\\s*savings|incentive|rebate|(?:[a-z]+\\s+)?discount\\b(?!\\s*(?:net|sub[\\s-]*total|price|total|pricing))|manufacturer\\s+credit|mfg\\s+credit)', 34),
+    'customer_label': ("\\b(?:customer\\s*name|customer|sold\\s*to|bill\\s*to\\s*name\\s*\\d?|bill(?:ed)?\\s*to|purchaser(?:'s)?\\s*(?:full\\s*)?name|purchaser|buyer|quotation\\s+for|quote\\s+for|(?<![a-z]\\s)(?<![a-z])name|(?<![a-z]\\s)(?<![a-z])for)\\s*[:#]\\s*", 34),
     'customer_line': ('(customer|bill(?:ing)?\\s*(?:to|address)|sold\\s*to|ship(?:ping)?\\s*(?:to|address)|purchaser|buyer|name\\s*:)', 34),
     'options_heading': ('^\\W*(?:(?:optional|factory|selected|additional)\\s+)?(?:options?|equipment\\s+options|optional\\s+equipment|options?\\s*(?:&|and)\\s*attachments|attachments?\\s*(?:&|and)\\s*options?)\\W*$', 42),
     'totals_label': ('^(sales\\s+)?(price\\s+)?(sub\\s*-?\\s*total|total|grand\\s+total|sales\\s+(price\\s+)?total|sales\\s+tax|tax|balance(\\s+due)?|amount\\s+due|selling\\s+price\\s+net|trade\\s+(payoff|allowance))\\b.*$', 34),
@@ -27,7 +27,7 @@ SOURCES = {
     'total_label': '(grand\\s+total|total\\s+amount\\s+(payable|due)|amount\\s+payable|net\\s+payable|total\\s+payable|invoice\\s+total|balance\\s+due|total\\s+due)',
     'subtotal_label': '((?<!discount\\s)(?<!discount)sub[\\s-]?total|taxable\\s+(value|amount)|total\\s+before\\s+tax|net\\s+amount|total\\s+taxable)',
     'tax_label': '(total\\s+tax|sales\\s+tax|tax\\s+amount|\\bvat\\b|total\\s+vat)',
-    'discount_label': '\\b(discount|less)\\b(?!\\s*(?:sub[\\s-]*total|price|pricing))',
+    'discount_label': '\\b(discount|less(?!\\s+(?:amount\\s+owed|lien|pay\\s*-?off|trade|down)))\\b(?!\\s*(?:sub[\\s-]*total|price|pricing))',
     'shipping_label': '\\b(shipping|freight|delivery\\s+charges?|packing\\s*(&|and)?\\s*forwarding)\\b(?!\\s*(?:address|to\\b|via|method|date|instructions))',
     'round_off_label': '\\bround(ed)?[\\s-]*off\\b|\\brounding\\b',
     'serial_label': '\\b[A-Z0-9]{15,}\\b|\\(?serial\\s*number:|\\bS/N\\b',
@@ -47,8 +47,10 @@ def test_default_patterns_are_the_original_regexes(key):
     assert compiled.flags == flags
 
 # the code's prompt plus the built-in label words (Down payment)
-FULL = SYSTEM + ('\n- Down payment: on these documents it may be labelled "Down Payment", "Cash Down", "Deposit", '
+CORE = SYSTEM + ('\n- Down payment: on these documents it may be labelled "Down Payment", "Cash Down", "Deposit", '
                  '"Customer Cash", "Amount Down".')
+# the built-in prompt, then one line per built-in extra field (salesperson, payoff, finance terms ...)
+FULL = CORE + "".join("\n" + tuning.custom_field_prompt(c) for c in tuning.DEFAULT_CUSTOM_FIELDS)
 
 
 def test_default_prompt_series_and_thresholds_unchanged():
@@ -116,7 +118,7 @@ def test_settings_saved_in_the_old_one_prompt_format_still_work():
     from app.pipeline.engines.llm import SYSTEM
 
     old = tuning.defaults()
-    old.pop("format"), old.pop("field_rules"), old.pop("columns"), old.pop("custom_fields")
+    old.pop("format"), old.pop("field_rules"), old.pop("columns"), old.pop("custom_fields"), old.pop("default_fields")
     old["texts"]["llm_prompt"] = SYSTEM
     del old["patterns"]["po_label"], old["patterns"]["stock_label"]  # became editable later
     up = tuning.upgrade(old)
@@ -130,7 +132,9 @@ def test_settings_saved_in_the_old_one_prompt_format_still_work():
 def test_a_rule_for_a_field_the_ai_skipped_adds_it_to_the_answer_format():
     from app.pipeline.engines.llm import SCHEMA, build_schema, to_document
 
-    assert build_schema() is SCHEMA and "po_number" not in SCHEMA["properties"]
+    assert "po_number" not in SCHEMA["properties"] and "po_number" not in build_schema()["properties"]
+    with tuning.use({**tuning.defaults(), "custom_fields": []}):
+        assert build_schema() is SCHEMA  # no extra fields: the fixed answer format
     data = tuning.defaults()
     data["field_rules"]["po_number"] = {"ai_rule": "po_number = the customer's purchase order number.", "labels": ["Cust PO"]}
     with tuning.use(tuning.clean(data)):
@@ -180,3 +184,30 @@ def test_pages_of_one_quote_are_not_several_documents():
     assert _same_quote_on_every_page("128625", ctx)
     ctx.pages.append(PageInfo(3, "QUOTE #: 99117 KX040", "text_layer"))
     assert not _same_quote_on_every_page("128625", ctx)
+
+
+def test_built_in_extra_fields_are_read_by_label():
+    from app.pipeline import custom
+    from app.schemas import ExtractedDocument, LineItem
+
+    text = ("Salesperson: Jane Rivera      Quote #: 1042\nCustomer #: AC-1182\nTotal Cash Price $84,250.00\n"
+            "Document Fee and Set Up Fee: $499.00\nPayoff Amount: $ 1 2,300.00\nAmount Financed 71,950.00\n"
+            "EST. MONTHLY\nPAYMENT\n$0.00 1.99% 60 $7,226.98 $876.51\nTerm (months): 60\n"
+            "Total Amount Due: 04/30/2026 $72,449.00\nYear: 2026   Hours: 12\nCondition: NEW\n")
+    d = ExtractedDocument(line_items=[LineItem()])
+    with tuning.use(tuning.defaults()):
+        custom.fill(d, text)
+    assert d.custom_fields == {"salesperson": "Jane Rivera", "customer_number": "AC-1182", "total_cash_price": 84250.0,
+                               "doc_fee": 499.0, "payoff_amount": 12300.0, "amount_due": 72449.0,
+                               "amount_financed": 71950.0, "finance_term_months": 60.0}
+    assert d.line_items[0].custom_fields == {"year": 2026.0, "condition": "New", "hours": 12.0}
+
+
+def test_existing_settings_gain_the_built_in_fields_once():
+    data = tuning.defaults()
+    data["custom_fields"], data["default_fields"] = [{"key": "po_ref", "label": "PO ref", "type": "text", "level": "quote"}], 0
+    up = tuning.upgrade(data)
+    keys = [c["key"] for c in up["custom_fields"]]
+    assert keys[0] == "po_ref" and "salesperson" in keys and up["default_fields"] == tuning.DEFAULT_FIELDS_VERSION
+    up["custom_fields"] = [c for c in up["custom_fields"] if c["key"] != "salesperson"]  # someone deleted it
+    assert "salesperson" not in [c["key"] for c in tuning.upgrade(tuning.clean(up))["custom_fields"]]

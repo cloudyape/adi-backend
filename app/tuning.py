@@ -82,6 +82,76 @@ DEFAULT_REJECTION_REASONS = [
 CUSTOM_TYPES = ("text", "number", "date", "yesno")
 CUSTOM_LEVELS = ("quote", "line")
 
+# Extra fields every install reads out of the box (editable and removable on the Settings page). Chosen from the
+# labels most often printed on dealer quotes. `labels` are patterns for the words printed before the value.
+DEFAULT_FIELDS_VERSION = 1  # bump when adding defaults: existing settings then gain the new ones once
+DEFAULT_CUSTOM_FIELDS: list[dict] = [
+    {"key": "salesperson", "label": "Salesperson", "type": "text", "level": "quote",
+     "labels": [r"sales\s*person", r"salesman", r"sales\s*rep(?:resentative)?", r"sales\s*consultant", r"quoted\s+by",
+                r"prepared\s+by"],
+     "words": ["Salesperson", "Salesman", "Sales Rep", "Quoted By", "Prepared By"],
+     "ai_rule": "The dealership employee who prepared or sold the quote (a person's name, not the dealership)."},
+    {"key": "customer_number", "label": "Customer #", "type": "text", "level": "quote",
+     "labels": [r"customer\s*(?:#|no\.?|number)", r"cust\.?\s*(?:#|no\.?)", r"account\s*(?:#|no\.?|number)"],
+     "words": ["Customer #", "Customer No.", "Account #"],
+     "ai_rule": "The dealer's account / customer number for the buyer."},
+    {"key": "total_cash_price", "label": "Total cash price", "type": "number", "level": "quote",
+     "labels": [r"total\s*cash\s*price", r"cash\s*price"],
+     "words": ["Total Cash Price", "Cash Price"],
+     "ai_rule": "The printed cash price of the deal before trade-in, payoff and down payment."},
+    {"key": "doc_fee", "label": "Doc / setup fee", "type": "number", "level": "quote",
+     "labels": [r"doc(?:ument(?:ation)?)?\.?\s*fees?(?:\s*(?:and|&)\s*set\s*-?\s*up\s*fees?)?", r"set\s*-?\s*up\s*fees?",
+                r"(?:dealer\s*)?prep(?:aration)?\s*fees?"],
+     "words": ["Doc Fee", "Document Fee and Set Up Fee", "Setup Fee", "Prep Fee"],
+     "ai_rule": "Documentation, setup or preparation fee charged on the quote."},
+    {"key": "payoff_amount", "label": "Trade payoff", "type": "number", "level": "quote",
+     "labels": [r"pay\s*-?\s*off\s*amount", r"trade(?:[\s-]*in)?\s*pay\s*-?\s*off", r"lien\s*pay\s*-?\s*off", r"payoff"],
+     "words": ["Payoff Amount", "Trade Payoff", "Lien Payoff"],
+     "ai_rule": "Loan payoff owed on the trade-in, added back to the amount due (positive number)."},
+    {"key": "amount_due", "label": "Balance due", "type": "number", "level": "quote",
+     "labels": [r"total\s*amount\s*due", r"balance\s*(?:due|owed|to\s*be\s*paid(?:\s*by)?)", r"amount\s*(?:due|owing)",
+                r"net\s*(?:due|amount\s*due)", r"cash\s*due"],
+     "words": ["Total Amount Due", "Balance Due", "Balance Owed", "Balance to be Paid by", "Amount Due"],
+     "ai_rule": "What the customer still has to pay after trade-in, payoff and down payment."},
+    {"key": "amount_financed", "label": "Amount financed", "type": "number", "level": "quote",
+     "labels": [r"amount\s*financed", r"amount\s*to\s*(?:be\s*)?financed?"],
+     "words": ["Amount Financed", "Amount to Finance"],
+     "ai_rule": "The amount financed, when the quote shows financing."},
+    {"key": "finance_apr", "label": "Finance APR %", "type": "number", "level": "quote",
+     "labels": [r"apr\b", r"annual\s*percentage\s*rate", r"interest\s*rate", r"finance\s*rate"],
+     "words": ["APR", "Rate", "Interest Rate"],
+     "ai_rule": "The finance rate in percent (0 for a 0% offer), when the quote shows financing."},
+    {"key": "finance_term_months", "label": "Finance term (months)", "type": "number", "level": "quote",
+     "labels": [r"term\s*\(?(?:in\s*)?months?\)?", r"finance\s*term", r"no\.?\s*of\s*payments"],
+     "words": ["Term (months)", "Finance Term", "No. of Payments"],
+     "ai_rule": "The finance term in months, when the quote shows financing."},
+    {"key": "monthly_payment", "label": "Monthly payment", "type": "number", "level": "quote",
+     "labels": [r"monthly\s*payment", r"est(?:imated)?\.?\s*(?:monthly\s*)?payment", r"payment\s*amount"],
+     "words": ["Monthly Payment", "Est. Payment", "Payment Amount"],
+     "ai_rule": "The monthly payment, when the quote shows financing."},
+    {"key": "tax_exempt_cert", "label": "Tax-exempt cert #", "type": "text", "level": "quote",
+     "labels": [r"exempt\s*tax\s*cert(?:ificate)?\s*#?", r"tax\s*exempt(?:ion)?\s*(?:cert(?:ificate)?|#|no\.?|number)",
+                r"ag\s*exempt(?:ion)?\s*(?:#|no\.?|number)"],
+     "words": ["Exempt Tax Cert #", "Tax Exemption #", "Ag Exemption #"],
+     "ai_rule": "The buyer's sales-tax exemption certificate number (farm / ag exemptions)."},
+    {"key": "delivery_date", "label": "Delivery date", "type": "date", "level": "quote",
+     "labels": [r"delivery\s*date", r"est(?:imated)?\.?\s*delivery", r"ship\s*date", r"date\s*of\s*delivery"],
+     "words": ["Delivery Date", "Est. Delivery", "Ship Date"],
+     "ai_rule": "The promised or estimated delivery date."},
+    {"key": "year", "label": "Year", "type": "number", "level": "line",
+     "labels": [r"model\s*year", r"year", r"yr"],
+     "words": ["Year", "Model Year", "Yr"],
+     "ai_rule": "The machine's model year (four digits), when printed."},
+    {"key": "condition", "label": "New / used", "type": "text", "level": "line",
+     "labels": [r"condition", r"new\s*/\s*used"],
+     "words": ["Condition", "New / Used"],
+     "ai_rule": "'New' or 'Used' as printed for the machine."},
+    {"key": "hours", "label": "Hours", "type": "number", "level": "line",
+     "labels": [r"hours", r"hrs\.?", r"hour\s*meter"],
+     "words": ["Hours", "Hrs", "Hour Meter"],
+     "ai_rule": "The machine's hour-meter reading (used machines), when printed."},
+]
+
 
 def _compile(spec: PatternSpec, fragments: tuple[str, ...]) -> re.Pattern:
     return re.compile(spec.prefix + "|".join(fragments) + spec.suffix, spec.flags)
@@ -260,7 +330,9 @@ def rejection_reasons(data: dict | None = None) -> list[str]:
 
 
 def custom_fields(level: str | None = None) -> list[dict]:
-    return [f for f in _data().get("custom_fields") or [] if level is None or f.get("level") == level]
+    data = _data()
+    fields = data["custom_fields"] if "custom_fields" in data else DEFAULT_CUSTOM_FIELDS  # no settings: the built-ins
+    return [f for f in fields or [] if level is None or f.get("level") == level]
 
 
 def _default_field_rules() -> dict[str, dict]:
@@ -321,16 +393,28 @@ def prompt() -> str:
         labels = [x for x in field_rule(k).get("labels") or [] if x.strip()]
         if labels:
             out.append(f"- {f.label}: on these documents it may be labelled " + ", ".join(f'"{x}"' for x in labels) + ".")
-    for c in custom_fields():
-        where = "machines[].custom_fields" if c.get("level") == "line" else "custom_fields"
-        kind = {"yesno": "true/false", "date": "date as YYYY-MM-DD"}.get(c.get("type"), c.get("type"))
-        line = f"- {where}.{c['key']} = {c['label']} ({kind}, null when not printed)."
-        if (c.get("ai_rule") or "").strip():
-            line += " " + c["ai_rule"].strip()
-        if c.get("labels"):
-            line += " It may be labelled " + ", ".join(f'"{x}"' for x in c["labels"]) + "."
-        out.append(line)
+    out.extend(custom_field_prompt(c) for c in custom_fields())
     return intro + "\n".join(out)
+
+
+def readable_label(pattern: str) -> str:
+    """A label pattern as the words it matches, for the AI prompt: r"sales\\s*rep(?:resentative)?" -> "sales rep"."""
+    s = re.sub(r"\(\?:[^()]*\)\?", "", pattern)  # optional groups
+    s = re.sub(r"\\s[*+?]?", " ", s)
+    s = re.sub(r"\[[^\]]*\][*+?]?|\\b|\\\.|\(\?:|[()?*+^$|\\]", lambda m: "." if m.group(0) == "\\." else "", s)
+    return re.sub(r"\s+", " ", s).strip(" .")
+
+
+def custom_field_prompt(c: dict) -> str:
+    where = "machines[].custom_fields" if c.get("level") == "line" else "custom_fields"
+    kind = {"yesno": "true/false", "date": "date as YYYY-MM-DD"}.get(c.get("type"), c.get("type"))
+    line = f"- {where}.{c['key']} = {c['label']} ({kind}, null when not printed)."
+    if (c.get("ai_rule") or "").strip():
+        line += " " + c["ai_rule"].strip()
+    words = c.get("words") or list(dict.fromkeys(w for w in (readable_label(x) for x in c.get("labels") or []) if w))
+    if words:
+        line += " It may be labelled " + ", ".join(f'"{x}"' for x in words) + "."
+    return line
 
 
 @contextmanager
@@ -357,7 +441,8 @@ def defaults() -> dict:
         "patterns": {k: list(p.fragments) for k, p in PATTERNS.items()},
         "columns": {k: list(v) for k, v in COLUMNS.items()},
         "mappings": {k: dict(v[2]) for k, v in MAPPINGS.items()},
-        "custom_fields": [],
+        "custom_fields": [dict(f, required=False) for f in DEFAULT_CUSTOM_FIELDS],
+        "default_fields": DEFAULT_FIELDS_VERSION,
         "thresholds": {k: getattr(s, k) for k in THRESHOLDS},
         "rejection_reasons": list(DEFAULT_REJECTION_REASONS),
         "validations": _default_validations(),
@@ -457,9 +542,15 @@ def _fill_missing(data: dict) -> dict:
     missing_rules = [k for k in FIELDS if k not in (data.get("field_rules") or {})] if "field_rules" in data else []
     val = data.get("validations")
     missing_checks = val is None or any(k not in (val.get("checks") or {}) for k in CHECKS)
-    if not (missing_patterns or missing_columns or missing_rules or missing_checks):
+    new_defaults = (data.get("default_fields") or 0) < DEFAULT_FIELDS_VERSION
+    if not (missing_patterns or missing_columns or missing_rules or missing_checks or new_defaults):
         return data
     out = dict(data)
+    if new_defaults:  # built-in fields added since these settings were saved: add them once (deleting one later sticks)
+        have = {c.get("key") for c in data.get("custom_fields") or []}
+        out["custom_fields"] = list(data.get("custom_fields") or []) + [
+            dict(f, required=False) for f in DEFAULT_CUSTOM_FIELDS if f["key"] not in have]
+        out["default_fields"] = DEFAULT_FIELDS_VERSION
     if val is None:
         out["validations"] = _default_validations()
     elif missing_checks:
@@ -510,7 +601,8 @@ def clean(data: dict) -> dict:
     data = upgrade(data)
     base = defaults()
     out: dict = {"format": FORMAT, "texts": {}, "field_rules": {}, "patterns": {}, "columns": {}, "mappings": {},
-                 "custom_fields": [], "thresholds": {}, "rejection_reasons": []}
+                 "custom_fields": [], "thresholds": {}, "rejection_reasons": [],
+                 "default_fields": data.get("default_fields") or DEFAULT_FIELDS_VERSION}
     problems: list[str] = []
     for k in TEXTS:
         v = (data.get("texts") or {}).get(k, base["texts"][k])
@@ -565,7 +657,8 @@ def clean(data: dict) -> dict:
                 problems.append(f"{label}: label '{x}' is not a valid pattern ({exc})")
         out["custom_fields"].append({"key": key, "label": label, "type": typ, "level": level,
                                      "required": bool(c.get("required")), "labels": labels,
-                                     "ai_rule": (c.get("ai_rule") or "").strip()})
+                                     "ai_rule": (c.get("ai_rule") or "").strip(),
+                                     "words": [w.strip() for w in c.get("words") or [] if isinstance(w, str) and w.strip()]})
     for k, (label, _h, typ) in THRESHOLDS.items():
         v = (data.get("thresholds") or {}).get(k, base["thresholds"][k])
         try:

@@ -35,6 +35,27 @@ log = logging.getLogger(__name__)
 
 START_TIER = {Complexity.EASY: 1, Complexity.MEDIUM: 2, Complexity.DIFFICULT: 4}
 
+def finish(doc, ctx: DocumentContext) -> list[str]:
+    """The steps every engine's result goes through, whatever read it: parties, identifiers, the known-dealer
+    list, the customer's address and state, derived amounts and the custom / built-in extra fields."""
+    warnings: list[str] = []
+    text = ctx.cache.get("azure_text") or ctx.text
+    if note := fix_bill_to(doc, text):
+        warnings.append(note)
+    warnings.extend(fill_identifiers(doc, text))
+    if ctx.cache.get("dealers"):  # known-dealer list: fix logo / OCR-mangled dealer names
+        first = ctx.cache.get("azure_text") or (ctx.pages[0].text if ctx.pages else "")
+        if note := dealer_registry.apply(doc, ctx.cache["dealers"], first):
+            warnings.append(note)
+    doc.has_options_section = has_options_section(text)
+    if addr := customer_address(text, doc.buyer.name):
+        doc.buyer.address = addr  # the Billing / Shipping address printed first
+    if not doc.buyer.state:
+        doc.buyer.state = customer_state(text, doc.buyer.name)
+    warnings.extend(derive(doc))
+    custom.fill(doc, text, dayfirst=not is_us(ctx.text))
+    return warnings
+
 
 @dataclass
 class Attempt:
@@ -262,21 +283,7 @@ class Orchestrator:
             result = engine.extract(ctx, doc_type)
             if doc_type and result.document.document_type == DocType.OTHER:
                 result.document.document_type = doc_type
-            if note := fix_bill_to(result.document, ctx.cache.get("azure_text") or ctx.text):
-                result.warnings.append(note)
-            result.warnings.extend(fill_identifiers(result.document, ctx.cache.get("azure_text") or ctx.text))
-            if ctx.cache.get("dealers"):  # known-dealer list: fix logo / OCR-mangled dealer names
-                first = ctx.cache.get("azure_text") or (ctx.pages[0].text if ctx.pages else "")
-                if note := dealer_registry.apply(result.document, ctx.cache["dealers"], first):
-                    result.warnings.append(note)
-            result.document.has_options_section = has_options_section(ctx.cache.get("azure_text") or ctx.text)
-            buyer = result.document.buyer
-            if addr := customer_address(ctx.cache.get("azure_text") or ctx.text, buyer.name):
-                buyer.address = addr  # the Billing / Shipping address printed first
-            if not result.document.buyer.state:
-                result.document.buyer.state = customer_state(ctx.cache.get("azure_text") or ctx.text)
-            result.warnings.extend(derive(result.document))
-            custom.fill(result.document, ctx.cache.get("azure_text") or ctx.text, dayfirst=not is_us(ctx.text))
+            result.warnings.extend(finish(result.document, ctx))
             attempt.result = result
             attempt.validation = validate(result.document, result.engine_confidence, result.issues)
         except EngineUnavailable as exc:

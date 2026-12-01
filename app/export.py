@@ -76,82 +76,88 @@ def rows(session: Session, base_url: str, statuses: list[str] | None = None, cos
     for doc in docs:
         if not doc.record:
             continue
-        data = doc.record.data or {}
-        lines = [li for li in data.get("line_items") or [] if li.get("model") or li.get("base_price")]
-        # One row per quoted machine: lines with a machine model (a known series). Other priced lines are
-        # attachments or packages that belong to the machine, so they stay out of the per-machine split.
-        machines = [li for li in lines if is_machine(li.get("model"))]
-        # "KX080 HYD THUMB KIT" / "SVL75" beside "KX080-5R3" / "SVL75-3HFWRCC": an attachment line, not a machine
-        machines = [m for m in machines if not any(
-            o is not m and len(o.get("model") or "") > len(m.get("model") or "") and
-            (o.get("model") or "").upper().replace("-", "").startswith((m.get("model") or "").upper().replace("-", "")[:5])
-            for o in machines)]
-        items = machines or lines[:1] or [{}]
-        flat = data.get("line_items") or []
-        if not machines and len(flat) >= 2 and not any(li.get("model") or li.get("options") for li in flat):
-            # no model code anywhere (a handwritten or non-equipment quote): list every line under Options so
-            # the sheet still shows what was quoted
-            priced = [li for li in flat if li.get("description")]
-            if priced:
-                items = [{"options": [{"name": li["description"], "price": next(
-                    (li.get(k) for k in ("amount", "base_price", "unit_price") if li.get(k) is not None), None)}
-                    for li in priced]}]
-                lines = []
-        extras = [li for li in lines if not any(li is m for m in items)]
-        if extras and len(items) == 1 and items[0]:
-            # attachment lines priced on their own: part of the one machine's equipment price and options
-            main = dict(items[0])
-            main["options"] = list(main.get("options") or []) + [
-                {"name": li.get("description") or li.get("model"), "price": _equipment_price(li)} for li in extras]
-            items = [main]
-        qty = items[0].get("quantity") or 1 if len(items) == 1 else 1
-        per = lambda v: None if v is None else v / qty  # noqa: E731
-        tax_fee = None
-        if data.get("tax_total") is not None or data.get("other_charges") is not None:
-            tax_fee = (data.get("tax_total") or 0) + (data.get("other_charges") or 0)
-        dealer_name = (data.get("vendor") or {}).get("name")
-        dealer = dealers.get(dealer_name or "")
-        # Several different machines on one quote: the sheet gives each machine its share of the quote's
-        # discount, subtotal, tax and total, in proportion to its equipment price.
-        eq = [(_equipment_price(li) or 0) * (li.get("quantity") or 1) for li in items]
-        whole = sum(eq)
-        for li, share_base in zip(items, eq):
-            share = share_base / whole if len(items) > 1 and whole else 1.0
-            part = (lambda v, s=share: None if v is None else v * s)
-            model = li.get("model")
-            margin, pct = li.get("margin_amount"), li.get("margin_percent")
-            if cost_lookup is not None and model and margin is None and cost_lookup.cost(model) is None:
-                margin = "MODEL NOT FOUND"
-            notes = [n for n in (data.get("notes"), doc.error if doc.status == DocStatus.NEEDS_REVIEW else None) if n]
-            if qty > 1:
-                notes.insert(0, f"{qty:g} identical units quoted; totals divided by quantity {qty:g}.")
-            if data.get("trade_in"):
-                notes.append(f"Trade-in allowance {data['trade_in']:,.2f}.")
-            if data.get("down_payment"):
-                notes.append(f"Down payment {data['down_payment']:,.2f}.")
-            out.append({
-                "Quote Date": date.fromisoformat(data["document_date"]) if data.get("document_date") else None,
-                "Series": ktc_series(model), "Model": model,
-                "Options": ", ".join(o.get("name") for o in li.get("options") or [] if o.get("name")) or None,
-                "Base Price": _r(_equipment_price(li)),
-                "Discount": _r(part(per(data.get("discount_total")))),
-                "Subtotal": _r(part(per(data.get("subtotal")))),
-                "Sales Tax / Fee": _r(part(per(tax_fee))),
-                "Total Price": _r(part(per(data.get("total")))),
-                "Margin by $": margin if isinstance(margin, str) else _r(margin),
-                "Margin by %": None if pct is None else round(pct / 100, 4),
-                "CEBDM": dealer.cebdm if dealer else None, "Dealer Name": dealer_name,
-                "Customer Name": (data.get("buyer") or {}).get("name"),
-                "Customer State": (data.get("buyer") or {}).get("state"),
-                "Sales Region": dealer.region if dealer else None,
-                "Attachment URL": f"{base_url.rstrip('/')}/api/documents/{doc.id}/file",
-                "Comments/Notes": " ".join(notes)[:1000] or None,
-                "Machine Price": _r(li.get("base_price")),
-                "Options Total": _r(sum(o.get("price") or 0 for o in li.get("options") or [])) if li.get("options") else None,
-                "Stock Number": li.get("stock_number"), "Serial Number": li.get("serial_number"),
-                "Financing / Offers": offers_text(data.get("offers")),
-                "Status": doc.status, "Document ID": doc.id,
-            })
+        dealer = dealers.get(((doc.record.data or {}).get("vendor") or {}).get("name") or "")
+        out.extend(doc_rows(doc.record.data or {}, doc.id, doc.status, doc.error, dealer, base_url, cost_lookup))
+    return out
+
+
+def doc_rows(data: dict, doc_id, status, error, dealer, base_url: str, cost_lookup=None) -> list[dict]:
+    """One quote's rows in the CE team's KTC CE Quotes columns: one row per quoted machine."""
+    out = []
+    lines = [li for li in data.get("line_items") or [] if li.get("model") or li.get("base_price")]
+    # One row per quoted machine: lines with a machine model (a known series). Other priced lines are
+    # attachments or packages that belong to the machine, so they stay out of the per-machine split.
+    machines = [li for li in lines if is_machine(li.get("model"))]
+    # "KX080 HYD THUMB KIT" / "SVL75" beside "KX080-5R3" / "SVL75-3HFWRCC": an attachment line, not a machine
+    machines = [m for m in machines if not any(
+        o is not m and len(o.get("model") or "") > len(m.get("model") or "") and
+        (o.get("model") or "").upper().replace("-", "").startswith((m.get("model") or "").upper().replace("-", "")[:5])
+        for o in machines)]
+    items = machines or lines[:1] or [{}]
+    flat = data.get("line_items") or []
+    if not machines and len(flat) >= 2 and not any(li.get("model") or li.get("options") for li in flat):
+        # no model code anywhere (a handwritten or non-equipment quote): list every line under Options so
+        # the sheet still shows what was quoted
+        priced = [li for li in flat if li.get("description")]
+        if priced:
+            items = [{"options": [{"name": li["description"], "price": next(
+                (li.get(k) for k in ("amount", "base_price", "unit_price") if li.get(k) is not None), None)}
+                for li in priced]}]
+            lines = []
+    extras = [li for li in lines if not any(li is m for m in items)]
+    if extras and len(items) == 1 and items[0]:
+        # attachment lines priced on their own: part of the one machine's equipment price and options
+        main = dict(items[0])
+        main["options"] = list(main.get("options") or []) + [
+            {"name": li.get("description") or li.get("model"), "price": _equipment_price(li)} for li in extras]
+        items = [main]
+    qty = items[0].get("quantity") or 1 if len(items) == 1 else 1
+    per = lambda v: None if v is None else v / qty  # noqa: E731
+    tax_fee = None
+    if data.get("tax_total") is not None or data.get("other_charges") is not None:
+        tax_fee = (data.get("tax_total") or 0) + (data.get("other_charges") or 0)
+    dealer_name = (data.get("vendor") or {}).get("name")
+    # Several different machines on one quote: the sheet gives each machine its share of the quote's
+    # discount, subtotal, tax and total, in proportion to its equipment price.
+    eq = [(_equipment_price(li) or 0) * (li.get("quantity") or 1) for li in items]
+    whole = sum(eq)
+    for li, share_base in zip(items, eq):
+        share = share_base / whole if len(items) > 1 and whole else 1.0
+        part = (lambda v, s=share: None if v is None else v * s)
+        model = li.get("model")
+        margin, pct = li.get("margin_amount"), li.get("margin_percent")
+        if cost_lookup is not None and model and margin is None and cost_lookup.cost(model) is None:
+            margin = "MODEL NOT FOUND"
+        notes = [n for n in (data.get("notes"), error if status == DocStatus.NEEDS_REVIEW else None) if n]
+        if qty > 1:
+            notes.insert(0, f"{qty:g} identical units quoted; totals divided by quantity {qty:g}.")
+        if data.get("trade_in"):
+            notes.append(f"Trade-in allowance {data['trade_in']:,.2f}.")
+        if data.get("down_payment"):
+            notes.append(f"Down payment {data['down_payment']:,.2f}.")
+        out.append({
+            "Quote Date": date.fromisoformat(data["document_date"]) if data.get("document_date") else None,
+            "Series": ktc_series(model), "Model": model,
+            "Options": ", ".join(o.get("name") for o in li.get("options") or [] if o.get("name")) or None,
+            "Base Price": _r(_equipment_price(li)),
+            "Discount": _r(part(per(data.get("discount_total")))),
+            "Subtotal": _r(part(per(data.get("subtotal")))),
+            "Sales Tax / Fee": _r(part(per(tax_fee))),
+            "Total Price": _r(part(per(data.get("total")))),
+            "Margin by $": margin if isinstance(margin, str) else _r(margin),
+            "Margin by %": None if pct is None else round(pct / 100, 4),
+            "CEBDM": dealer.cebdm if dealer else None, "Dealer Name": dealer_name,
+            "Customer Name": (data.get("buyer") or {}).get("name"),
+            "Customer State": (data.get("buyer") or {}).get("state"),
+            "Sales Region": dealer.region if dealer else None,
+            "Attachment URL": f"{base_url.rstrip('/')}/api/documents/{doc_id}/file",
+            "Comments/Notes": " ".join(notes)[:1000] or None,
+            "Machine Price": _r(li.get("base_price")),
+            "Options Total": _r(sum(o.get("price") or 0 for o in li.get("options") or [])) if li.get("options") else None,
+            "Stock Number": li.get("stock_number"), "Serial Number": li.get("serial_number"),
+            "Financing / Offers": offers_text(data.get("offers")),
+            "Status": status, "Document ID": doc_id,
+        })
     return out
 
 

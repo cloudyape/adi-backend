@@ -64,7 +64,8 @@ def parse_date(raw: str | None, dayfirst: bool = True) -> str | None:
     return None
 
 
-DATE_TOKEN = r"(\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{1,2}(?:st|nd|rd|th)?[ /-][A-Za-z]{3,9}[ /,-]+\d{2,4}|[A-Za-z]{3,9} \d{1,2},? \d{4})"
+# never starts inside a number: "(912) 259-1050 June 23, 2026" is June 23, not "50 June 23"
+DATE_TOKEN = r"(?<![\d.,])(\d{4}[/.-]\d{1,2}[/.-]\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{1,2}(?:st|nd|rd|th)?[ /-][A-Za-z]{3,9}[ /,-]+\d{2,4}|[A-Za-z]{3,9} \d{1,2},? \d{4})"
 
 
 def _iso(y: int, m: int, d: int) -> str | None:

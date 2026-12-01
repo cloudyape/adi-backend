@@ -11,7 +11,10 @@ import re
 from app.pipeline.dealers import _squash
 from app.schemas import ExtractedDocument, Party
 
-BILL_TO = re.compile(r"\b(?:bill(?:ed)?\s*to|sold\s*to|invoice\s*to)\b\s*:?", re.I)
+# A label, not prose: at the start of a line or a column ("  Sold To"), or followed by a colon. "GOODS SOLD TO
+# CUSTOMER BY ..." in the terms is a sentence.
+BILL_TO = re.compile(r"(?:(?:^|\s{2,}|\|)\s*\b(?:bill(?:ed)?\s*to|sold\s*to|invoice\s*to)\b\s*:?"
+                     r"|\b(?:bill(?:ed)?\s*to|sold\s*to|invoice\s*to)\s*:)", re.I)
 
 
 def _blocks(text: str) -> list[str]:

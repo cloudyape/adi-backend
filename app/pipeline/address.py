@@ -33,10 +33,20 @@ def _code(token: str) -> str | None:
     return token if token in STATES else NAMES.get(token)
 
 
-def customer_state(text: str) -> str | None:
-    """The state of the customer's address: the first City ST ZIP at or after a Customer / Bill To line;
-    failing that, a City ST ZIP below the letterhead that differs from the dealer's own."""
+def customer_state(text: str, name: str | None = None) -> str | None:
+    """The state of the customer's address: the City ST ZIP printed under the customer's name, else the first one
+    at or after a Customer / Bill To line; failing that, a City ST ZIP below the letterhead that differs from the
+    dealer's own."""
     lines = [ln for ln in text.splitlines() if ln.strip()]
+    key = _squash(name or "")[:14]
+    if len(key) >= 5:
+        for i, line in enumerate(lines):
+            if key in _squash(line):
+                for nxt in lines[i:i + 6]:
+                    m = CITY_ST_ZIP.search(nxt.upper())
+                    if m and _code(m.group(1)):
+                        return _code(m.group(1))
+                break
     for i, line in enumerate(lines):
         if CUSTOMER.search(line):
             for nxt in lines[i:i + 5]:
