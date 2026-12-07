@@ -203,11 +203,37 @@ def start() -> None:
 
 
 # ---------------- Outlook ----------------
-def run_ingestion_once() -> dict:
-    from app.ingestion.service import ingest_new_messages
+class NothingToFetch(RuntimeError):
+    pass
 
-    with session_scope() as session:
-        stats = ingest_new_messages(session)
+
+def run_ingestion_once() -> dict:
+    """"Fetch from Outlook": the SharePoint inbox folder (filled by a Power Automate flow) and / or Outlook through
+    Microsoft Graph, whichever is configured. Every new document is queued for processing."""
+    from app.ingestion.folder import inbox_dir, scan_inbox
+
+    s = get_settings()
+    stats = {"messages": 0, "documents": 0, "skipped_existing": 0, "files": 0, "duplicates": 0, "waiting": 0,
+             "unsupported": 0, "document_ids": [], "sources": []}
+    graph_ready = all([s.graph_tenant_id, s.graph_client_id, s.graph_client_secret, s.graph_mailbox])
+    if inbox_dir() is None and not graph_ready:
+        raise NothingToFetch("Nothing to fetch from: set ADI_INBOX_DIR (SharePoint folder) or the ADI_GRAPH_* settings")
+    if inbox_dir() is not None:
+        with session_scope() as session:
+            folder = scan_inbox(session)
+        stats["sources"].append("sharepoint")
+        for k in ("files", "duplicates", "waiting", "unsupported", "documents"):
+            stats[k] += folder[k]
+        stats["document_ids"] += folder["document_ids"]
+    if graph_ready:
+        from app.ingestion.service import ingest_new_messages
+
+        with session_scope() as session:
+            mail = ingest_new_messages(session)
+        stats["sources"].append("graph")
+        for k in ("messages", "skipped_existing", "documents"):
+            stats[k] += mail[k]
+        stats["document_ids"] += mail["document_ids"]
     for doc_id in stats["document_ids"]:
         enqueue(doc_id)
     return stats
@@ -217,7 +243,12 @@ def _poll_loop() -> None:
     interval = get_settings().graph_poll_seconds
     while not _stop.is_set():
         try:
-            stats = run_ingestion_once()
+            from app.ingestion.service import ingest_new_messages
+
+            with session_scope() as session:
+                stats = ingest_new_messages(session)
+            for doc_id in stats["document_ids"]:
+                enqueue(doc_id)
             if stats["messages"]:
                 log.info("ingested %s messages, %s documents", stats["messages"], stats["documents"])
         except Exception:  # noqa: BLE001
@@ -225,8 +256,28 @@ def _poll_loop() -> None:
         _stop.wait(interval)
 
 
+def _inbox_loop() -> None:
+    from app.ingestion.folder import scan_inbox
+
+    interval = get_settings().inbox_poll_seconds
+    while not _stop.is_set():
+        try:
+            with session_scope() as session:
+                stats = scan_inbox(session)
+            for doc_id in stats["document_ids"]:
+                enqueue(doc_id)
+            if stats["files"]:
+                log.info("inbox folder: %s file(s), %s new document(s)", stats["files"], stats["documents"])
+        except Exception:  # noqa: BLE001 - a missing / unsynced folder must not stop the app
+            log.exception("inbox folder scan failed")
+        _stop.wait(interval)
+
+
 def start_poller() -> None:
     s = get_settings()
+    if s.inbox_dir and s.inbox_poll_seconds > 0:
+        threading.Thread(target=_inbox_loop, name="adi-inbox-poller", daemon=True).start()
+        log.info("inbox folder poller started on %s every %ss", s.inbox_dir, s.inbox_poll_seconds)
     if not s.graph_poll_enabled:
         return
     if not all([s.graph_tenant_id, s.graph_client_id, s.graph_client_secret, s.graph_mailbox]):

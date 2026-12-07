@@ -18,7 +18,11 @@ services:
     env_file: .env
     environment:
       ADI_DATABASE_URL: postgresql+psycopg://adi:adi@db:5432/adi
-    volumes: [docstore:/data]
+    volumes:
+      - docstore:/data
+      # The synced SharePoint "ADI Inbox" folder (Power Automate saves Outlook attachments there). Set
+      # ADI_INBOX_HOST_DIR in .env to its path on this machine; without it, ./inbox next to this file is used.
+      - "${ADI_INBOX_HOST_DIR:-./inbox}:/inbox"
     depends_on:
       db: { condition: service_healthy }
     ports: ["8000:8000"]

@@ -262,6 +262,32 @@ Tests (no paid API calls; Azure's REST API is mocked):
 .venv/bin/python -m pytest -q
 ```
 
+## Outlook through Power Automate (no Graph registration)
+
+When an Entra ID app registration isn't possible, a Power Automate flow saves the quotes instead. It only uses
+standard connectors (Outlook, SharePoint), so it runs on a Microsoft 365 licence without a premium plan.
+
+1. **SharePoint:** on a team site, create the folder `ADI Inbox` in **Documents**.
+2. **Flow** (make.powerautomate.com → Create → Automated cloud flow):
+   - Trigger **Office 365 Outlook → When a new email arrives (V3)** (or *in a shared mailbox (V2)*): Include
+     Attachments = Yes, Only with Attachments = Yes.
+   - **Apply to each** over **Attachments** → **Condition**: *Attachments Is Inline* is equal to `false` (fx).
+   - **True** branch → **SharePoint → Create file**: the site, folder `/Shared Documents/ADI Inbox`, file name (fx)
+     `concat(formatDateTime(triggerOutputs()?['body/receivedDateTime'],'yyyyMMdd-HHmmss'),'_',items('Apply_to_each')?['name'])`,
+     file content **Attachments Content**.
+   - Optional second **Create file** named `<same name>.json` with
+     `{"from":"@{triggerOutputs()?['body/from']}","subject":"@{triggerOutputs()?['body/subject']}","received":"@{triggerOutputs()?['body/receivedDateTime']}"}`
+     so each quote shows who sent it.
+3. **Sync** the library to the machine running Docker (**Sync** in SharePoint) and set the folder to
+   **Always keep on this device**.
+4. **`.env`:** `ADI_INBOX_HOST_DIR=<path of the synced ADI Inbox>`, `ADI_INBOX_DIR=/inbox`, then
+   `docker compose up -d backend`.
+
+The app checks the folder every `ADI_INBOX_POLL_SECONDS` (60) and when **Fetch from Outlook** is clicked. Files still
+syncing are left until they settle; each file is read once (same file = same quote) and moved to `processed`
+(other file types to `unsupported`). The app can't start the flow itself: that would need the premium HTTP trigger,
+and the flow already runs on every new email.
+
 ## Outlook setup (Microsoft Graph)
 
 1. Entra ID → App registrations → New registration.

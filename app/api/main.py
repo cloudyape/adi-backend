@@ -38,6 +38,8 @@ async def lifespan(_app: FastAPI):
     worker.stop()
 
 
+log = logging.getLogger(__name__)
+
 app = FastAPI(title="Dealer Quote Parsing", version="0.1.0", lifespan=lifespan, dependencies=[Depends(authenticate)])
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"], allow_methods=["*"], allow_headers=["*"])
 
@@ -176,6 +178,8 @@ def config(session: Session = Depends(get_session)) -> dict:
                               "highres_addon": s.azure_di_highres_cost_per_page},
         },
         "graph_configured": bool(s.graph_tenant_id and s.graph_client_id and s.graph_client_secret and s.graph_mailbox),
+        "inbox_configured": bool(s.inbox_dir),
+        "inbox_poll_seconds": s.inbox_poll_seconds if s.inbox_dir else None,
         "graph_poll_enabled": s.graph_poll_enabled,
         "accept_confidence": _active_number(session, "accept_confidence"),
         "max_cost_per_document_usd": _active_number(session, "max_cost_per_document_usd"),
@@ -432,10 +436,16 @@ def list_records(
 
 @app.post("/api/ingest/run")
 def ingest_now() -> dict:
+    """"Fetch from Outlook": read the SharePoint inbox folder and / or Outlook (Graph) now."""
+    from app.ingestion.folder import InboxNotConfigured
+
     try:
         return worker.run_ingestion_once()
-    except GraphNotConfigured as exc:
+    except (GraphNotConfigured, InboxNotConfigured, worker.NothingToFetch) as exc:
         raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001 - e.g. Outlook sign-in rejected: a clear message, not a 500
+        log.exception("Fetch from Outlook failed")
+        raise HTTPException(502, f"Fetch failed: {exc}") from exc
 
 
 # ---------- dealer cost price files ----------
