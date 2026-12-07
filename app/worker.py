@@ -225,17 +225,26 @@ def run_ingestion_once() -> dict:
         for k in ("files", "duplicates", "waiting", "unsupported", "documents"):
             stats[k] += folder[k]
         stats["document_ids"] += folder["document_ids"]
+        for doc_id in folder["document_ids"]:  # queued now: a Graph failure below must not strand them
+            enqueue(doc_id)
     if graph_ready:
         from app.ingestion.service import ingest_new_messages
 
-        with session_scope() as session:
-            mail = ingest_new_messages(session)
-        stats["sources"].append("graph")
-        for k in ("messages", "skipped_existing", "documents"):
-            stats[k] += mail[k]
-        stats["document_ids"] += mail["document_ids"]
-    for doc_id in stats["document_ids"]:
-        enqueue(doc_id)
+        try:
+            with session_scope() as session:
+                mail = ingest_new_messages(session)
+        except Exception as exc:  # noqa: BLE001
+            if not stats["sources"]:
+                raise
+            log.warning("Outlook (Graph) fetch failed, the inbox folder was still read: %s", exc)
+            stats["graph_error"] = str(exc)[:300]
+        else:
+            stats["sources"].append("graph")
+            for k in ("messages", "skipped_existing", "documents"):
+                stats[k] += mail[k]
+            stats["document_ids"] += mail["document_ids"]
+            for doc_id in mail["document_ids"]:
+                enqueue(doc_id)
     return stats
 
 

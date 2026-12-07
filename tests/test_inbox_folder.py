@@ -86,3 +86,25 @@ def test_fetch_without_any_source_says_so(client, monkeypatch):
         monkeypatch.setattr(get_settings(), k, None)
     r = client.post("/api/ingest/run")
     assert r.status_code == 400 and "ADI_INBOX_DIR" in r.json()["detail"]
+
+
+def test_a_failing_graph_does_not_block_the_inbox_folder(client, tmp_path, monkeypatch):
+    from app.config import get_settings
+    from app.ingestion import service as mail
+
+    monkeypatch.setattr(get_settings(), "inbox_dir", str(tmp_path))
+    monkeypatch.setattr(get_settings(), "inbox_settle_seconds", 0)
+    for k in ("graph_tenant_id", "graph_client_id", "graph_client_secret", "graph_mailbox"):
+        monkeypatch.setattr(get_settings(), k, "x")
+
+    def broken(session):
+        raise RuntimeError("404 Not Found")
+
+    monkeypatch.setattr(mail, "ingest_new_messages", broken)
+    (tmp_path / "q.pdf").write_bytes(dealer_quote_pdf() + b"\n%inbox-4")
+    r = client.post("/api/ingest/run")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["sources"] == ["sharepoint"] and body["documents"] == 1 and "404" in body["graph_error"]
+    with SessionLocal() as s:
+        assert s.get(Document, body["document_ids"][0]).status != "received"
