@@ -84,37 +84,12 @@ CUSTOM_LEVELS = ("quote", "line")
 
 # Extra fields every install reads out of the box (editable and removable on the Settings page). Chosen from the
 # labels most often printed on dealer quotes. `labels` are patterns for the words printed before the value.
-DEFAULT_FIELDS_VERSION = 4  # bump when the defaults change: existing settings are brought in line once
-DEFAULT_CUSTOM_FIELDS: list[dict] = [  # Dec 2026: the client's salesperson, trade payoff and finance fields
-    {"key": "salesperson", "label": "Salesperson", "type": "text", "level": "quote",
-     "labels": [r"sales\s*person", r"salesman", r"sales\s*rep(?:resentative)?", r"sales\s*consultant", r"quoted\s+by",
-                r"prepared\s+by"],
-     "words": ["Salesperson", "Salesman", "Sales Rep", "Quoted By", "Prepared By"],
-     "ai_rule": "The dealership employee who prepared or sold the quote (a person's name, not the dealership)."},
-    {"key": "payoff_amount", "label": "Trade payoff", "type": "number", "level": "quote",
-     "labels": [r"pay\s*-?\s*off\s*amount", r"trade(?:[\s-]*in)?\s*pay\s*-?\s*off", r"lien\s*pay\s*-?\s*off", r"payoff"],
-     "words": ["Payoff Amount", "Trade Payoff", "Lien Payoff"],
-     "ai_rule": "Loan payoff owed on the trade-in, added back to the amount due (positive number)."},
-    {"key": "amount_financed", "label": "Amount financed", "type": "number", "level": "quote",
-     "labels": [r"amount\s*financed", r"amount\s*to\s*(?:be\s*)?financed?"],
-     "words": ["Amount Financed", "Amount to Finance"],
-     "ai_rule": "The amount financed, when the quote shows financing."},
-    {"key": "finance_apr", "label": "Finance APR %", "type": "number", "level": "quote",
-     "labels": [r"apr\b", r"annual\s*percentage\s*rate", r"interest\s*rate", r"finance\s*rate"],
-     "words": ["APR", "Rate", "Interest Rate"],
-     "ai_rule": "The finance rate in percent (0 for a 0% offer), when the quote shows financing."},
-    {"key": "finance_term_months", "label": "Finance term (months)", "type": "number", "level": "quote",
-     "labels": [r"term\s*\(?(?:in\s*)?months?\)?", r"finance\s*term", r"no\.?\s*of\s*payments"],
-     "words": ["Term (months)", "Finance Term", "No. of Payments"],
-     "ai_rule": "The finance term in months, when the quote shows financing."},
-    {"key": "monthly_payment", "label": "Monthly payment", "type": "number", "level": "quote",
-     "labels": [r"monthly\s*payment", r"est(?:imated)?\.?\s*(?:monthly\s*)?payment", r"payment\s*amount"],
-     "words": ["Monthly Payment", "Est. Payment", "Payment Amount"],
-     "ai_rule": "The monthly payment, when the quote shows financing."},
-]
+DEFAULT_FIELDS_VERSION = 5  # bump when the defaults change: existing settings are brought in line once
+DEFAULT_CUSTOM_FIELDS: list[dict] = []  # none by default: salesperson, trade payoff and the finance figures are
+# built-in fields (Settings → Fields, app/pipeline/pricing.py). Custom fields can still be added on the Settings page.
 CLEARED_FIELDS_VERSION = 2  # settings saved before this version lose their custom fields once
 CLIENT_FORMULAS_VERSION = 3  # settings saved before this version gain the client's pricing formulas once
-CLIENT_FIELDS_VERSION = 4  # settings saved before this version gain the six client default fields once
+NO_CUSTOM_FIELDS_VERSION = 5  # settings saved before this version lose their custom fields once (none by default)
 
 
 def _compile(spec: PatternSpec, fragments: tuple[str, ...]) -> re.Pattern:
@@ -511,8 +486,8 @@ def _fill_missing(data: dict) -> dict:
         return data
     out = dict(data)
     if new_defaults:  # the built-in field list changed since these settings were saved: bring them in line once
-        kept_ = [] if (data.get("default_fields") or 0) < CLEARED_FIELDS_VERSION else list(data.get("custom_fields") or [])
-        # the old custom fields are removed once (version 2); the client's six default fields are added once (4)
+        kept_ = [] if (data.get("default_fields") or 0) < NO_CUSTOM_FIELDS_VERSION else list(data.get("custom_fields") or [])
+        # every custom field saved before version 5 is removed once; a field added afterwards stays
         have = {c.get("key") for c in kept_}
         out["custom_fields"] = kept_ + [dict(f, required=False) for f in DEFAULT_CUSTOM_FIELDS if f["key"] not in have]
         out["default_fields"] = DEFAULT_FIELDS_VERSION

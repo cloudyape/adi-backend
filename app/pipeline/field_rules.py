@@ -16,7 +16,7 @@ PROMPT_OWNERS = [
     "vendor_name", "vendor_address", "customer", "document_number", "document_date", "item_code", "stock_serial", "options", "quantity",
     "description", "line_items", "discount_total", "customer", "options", "offers", "discount_total", "price", "total",
     "price", "total", "fees", "total", "trade_in", "document_type", "general", "document_type", "total", "subtotal",
-    "down_payment",
+    "down_payment", "salesperson", "trade_payoff", "finance_terms",
     "general", "document_type", "general", "general", "general",
 ]
 tuning.register_prompt(SYSTEM, PROMPT_OWNERS)
@@ -73,6 +73,8 @@ F("client_document_type", "Document type (client)", "Client: document",
   "Quote, Bill of sale, Sales order, or Other (credit contract, tax-exemption certificate, ID). Other documents are "
   "excluded from prices.", ai="no")
 F("source_page", "Source file + page", "Client: document", "The file and the pages the quote came from.", ai="no")
+F("salesperson", "Salesperson", "Client: dealer & customer", "The dealer's salesperson.",
+  labels=["Salesperson", "Salesman", "Sales Rep", "Quoted By", "Prepared By"])
 F("dealer_id", "Dealer ID", "Client: dealer & customer",
   "Kubota dealer entity number, from the dealer list (Dealer Master).", ai="no")
 F("line_type", "Line type", "Client: equipment",
@@ -87,11 +89,15 @@ F("program_number", "Program / bulletin number", "Client: discounts & programs",
 F("fee_category", "Fee category", "Client: fees & taxes",
   "Dealer fee, card processing fee, government fee & tax, insurance or extended warranty; declined items marked.",
   ai="no")
+F("trade_payoff", "Trade payoff", "Client: trade-in", "Lien payoff on the trade, separate from the trade value.",
+  labels=["Payoff Amount", "Trade Payoff", "Lien Payoff", "Amount Owed"])
 F("trade_description", "Trade make / model", "Client: trade-in", "What was traded in, competitor brands included.",
   ai="no")
 F("payment_type", "Cash vs. finance", "Client: payment", "Which scenario the price reflects.", ai="no")
 F("finance_program_code", "Finance program code", "Client: payment", "Kubota Credit program code, e.g. RFB-2026-C04-R4.",
   ai="no")
+F("finance_terms", "APR, term, payment, amount financed", "Client: payment", "Finance details; never part of the price.",
+  labels=["APR", "Term", "Monthly Payment", "Amount Financed"])
 F("net_selling_price", "Net Selling Price", "Client: calculated",
   "Machine + purchased attachments − all discounts (dealer, Kubota, unclear). See the formula checks.", ai="no")
 F("out_the_door", "Out-the-door price", "Client: calculated",

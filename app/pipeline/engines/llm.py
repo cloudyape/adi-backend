@@ -78,6 +78,12 @@ SCHEMA = _obj({
     "fees_total": _n("number"),
     "trade_in": _n("number"),
     "down_payment": _n("number"),
+    "salesperson": _n("string"),
+    "trade_payoff": _n("number"),
+    "amount_financed": _n("number"),
+    "finance_apr": _n("number"),
+    "finance_term_months": _n("number"),
+    "monthly_payment": _n("number"),
     "offers": {"type": "array", "items": OFFER},
     "total": _n("number"),
     "total_label": _n("string"),
@@ -190,6 +196,10 @@ Return JSON matching the schema. Rules:
   cash_discount and promo deductions (positive), trade_in = trade allowance (positive): only when printed.
 - down_payment = cash the customer pays up front (Down Payment, Cash Down, Deposit, Customer Cash), positive, only
   when an amount is printed; also list it in deductions (kind down_payment). It never lowers subtotal or total.
+- salesperson = the dealership employee who prepared or sold the quote (a person's name, not the dealership).
+- trade_payoff = loan / lien payoff owed on the trade-in (positive), separate from trade_in (the trade value).
+- amount_financed, finance_apr (percent), finance_term_months and monthly_payment = the financing shown, only when
+  printed (0 for a 0% offer).
 - Never invent values. Use null when a value is missing or unreadable. Numbers are plain numbers (99623.0).
 - document_kind: quote, sales_order, invoice, bill_of_sale, sale_contract, purchase_order, finance (a finance
   calculator or credit document with no equipment sale on it),
@@ -399,6 +409,10 @@ def to_document(data: dict) -> ExtractedDocument:
         total=data.get("total"), offers=_offers(data.get("offers")),
         notes=_clean(data.get("notes")),
         custom_fields=custom.coerce_all(data.get("custom_fields"), "quote"),
+        salesperson=_clean(data.get("salesperson")),
+        trade_payoff=abs(data["trade_payoff"]) if data.get("trade_payoff") else None,
+        amount_financed=data.get("amount_financed"), finance_apr=data.get("finance_apr"),
+        finance_term_months=data.get("finance_term_months"), monthly_payment=data.get("monthly_payment"),
     )
     from app.pipeline.field_rules import EXTENSION_ATTR
 

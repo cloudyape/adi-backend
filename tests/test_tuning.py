@@ -48,7 +48,13 @@ def test_default_patterns_are_the_original_regexes(key):
 
 # the code's prompt plus the built-in label words (Down payment)
 CORE = SYSTEM + ('\n- Down payment: on these documents it may be labelled "Down Payment", "Cash Down", "Deposit", '
-                 '"Customer Cash", "Amount Down".')# the built-in prompt, then one line per built-in extra field (salesperson, payoff, finance terms ...)
+                 '"Customer Cash", "Amount Down".'
+                 '\n- Salesperson: on these documents it may be labelled "Salesperson", "Salesman", "Sales Rep", '
+                 '"Quoted By", "Prepared By".'
+                 '\n- Trade payoff: on these documents it may be labelled "Payoff Amount", "Trade Payoff", "Lien Payoff", '
+                 '"Amount Owed".'
+                 '\n- APR, term, payment, amount financed: on these documents it may be labelled "APR", "Term", '
+                 '"Monthly Payment", "Amount Financed".')# the built-in prompt, then one line per built-in extra field (salesperson, payoff, finance terms ...)
 FULL = CORE + "".join("\n" + tuning.custom_field_prompt(c) for c in tuning.DEFAULT_CUSTOM_FIELDS)
 
 
@@ -200,22 +206,17 @@ def test_salesperson_payoff_and_finance_are_built_in_fields_read_by_label():
         "Jane Rivera", 12300.0, 71950.0, 60.0)
 
 
-CLIENT_DEFAULTS = ["salesperson", "payoff_amount", "amount_financed", "finance_apr", "finance_term_months",
-                   "monthly_payment"]
+def test_there_are_no_custom_fields_by_default():
+    assert tuning.DEFAULT_CUSTOM_FIELDS == [] and tuning.defaults()["custom_fields"] == []
+    assert {"salesperson", "trade_payoff", "finance_terms"} <= set(tuning.FIELDS)  # built-in fields instead
 
 
-def test_the_default_fields_are_salesperson_trade_payoff_and_finance():
-    assert [f["key"] for f in tuning.DEFAULT_CUSTOM_FIELDS] == CLIENT_DEFAULTS
-    assert [f["key"] for f in tuning.defaults()["custom_fields"]] == CLIENT_DEFAULTS
-
-
-def test_old_settings_lose_the_old_fields_and_gain_the_client_defaults_once():
-    data = tuning.defaults()
-    data["custom_fields"], data["default_fields"] = [{"key": "hours", "label": "Hours", "type": "number", "level": "line"}], 1
-    up = tuning.upgrade(data)
-    assert [c["key"] for c in up["custom_fields"]] == CLIENT_DEFAULTS and up["default_fields"] == tuning.DEFAULT_FIELDS_VERSION
-    recent = tuning.defaults()  # saved after the clean-up, with a field someone added: kept, defaults added
-    recent["custom_fields"], recent["default_fields"] = [{"key": "po_ref", "label": "PO ref", "type": "text", "level": "quote"}], 3
-    assert [c["key"] for c in tuning.upgrade(recent)["custom_fields"]] == ["po_ref"] + CLIENT_DEFAULTS
-    up["custom_fields"] = [c for c in up["custom_fields"] if c["key"] != "salesperson"]  # someone deleted it: stays deleted
-    assert "salesperson" not in [c["key"] for c in tuning.upgrade(tuning.clean(up))["custom_fields"]]
+def test_saved_custom_fields_are_removed_once():
+    for version in (1, 3, 4):  # the old 15, none, or the six client fields added in version 4
+        data = tuning.defaults()
+        data["custom_fields"] = [{"key": "salesperson", "label": "Salesperson", "type": "text", "level": "quote"}]
+        data["default_fields"] = version
+        up = tuning.upgrade(data)
+        assert up["custom_fields"] == [] and up["default_fields"] == tuning.DEFAULT_FIELDS_VERSION
+    up["custom_fields"] = [{"key": "po_ref", "label": "PO ref", "type": "text", "level": "quote"}]  # added later: stays
+    assert [c["key"] for c in tuning.upgrade(tuning.clean(up))["custom_fields"]] == ["po_ref"]
