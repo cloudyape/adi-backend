@@ -45,23 +45,44 @@ def _lines_with_amounts(text: str):
 
 
 # ---------- document type ----------
-OTHER_DOCS = [
-    (re.compile(r"(?i)\b(tax[\s-]*exempt(?:ion)?\s+certificate|exemption\s+certificate|certificate\s+of\s+exemption|"
-                r"resale\s+certificate)\b"), "Other (tax-exemption certificate)"),
-    (re.compile(r"(?i)\b(retail\s+installment\s+(?:sale\s+)?contract|credit\s+application|security\s+agreement|"
-                r"promissory\s+note|loan\s+agreement)\b"), "Other (credit contract)"),
-    (re.compile(r"(?i)\b(driver'?s?\s+licen[cs]e|identification\s+card)\b"), "Other (ID)"),
-]
-TITLES = [
-    (re.compile(r"(?i)\bbill\s+of\s+sale\b"), "Bill of sale"),
-    (re.compile(r"(?i)\b(sales?\s+order|purchase\s+order|purchase\s+agreement|sales\s+agreement|retail\s+order|"
-                r"order\s+form|invoice|unit\s+sale)\b"), "Sales order"),
-    (re.compile(r"(?i)\b(quot(?:e|ation)|proposal|estimate|price\s+sheet)\b"), "Quote"),
-]
+# The keyword rule: each category's words are editable on the settings page (Document type). A title near the top
+# decides; otherwise the AI's reading of the document's kind; otherwise the words anywhere on the page.
+from app import tuning as _tuning  # noqa: E402
+
+_P = r"\b(?:", r")\b"
+DOC_TAX_CERT = _tuning.pattern(
+    "doc_type_tax_certificate", "Document type: tax-exemption certificate", "Words that mark a tax-exemption certificate "
+    "(Other: excluded from prices).", _P[0], [r"tax[\s-]*exempt(?:ion)?\s+certificate", r"exemption\s+certificate",
+                                              r"certificate\s+of\s+exemption", r"resale\s+certificate"], _P[1], re.I)
+DOC_CREDIT = _tuning.pattern(
+    "doc_type_credit_contract", "Document type: credit contract", "Words that mark a credit contract or application "
+    "(Other: excluded from prices).", _P[0], [r"retail\s+installment\s+(?:sale\s+)?contract", r"credit\s+application",
+                                              r"security\s+agreement", r"promissory\s+note", r"loan\s+agreement"], _P[1], re.I)
+DOC_ID = _tuning.pattern(
+    "doc_type_id", "Document type: customer ID", "Words that mark a customer ID (Other: excluded from prices).",
+    _P[0], [r"driver'?s?\s+licen[cs]e", r"identification\s+card"], _P[1], re.I)
+DOC_BILL_OF_SALE = _tuning.pattern(
+    "doc_type_bill_of_sale", "Document type: bill of sale", "Title words of a bill of sale.", _P[0],
+    [r"bill\s+of\s+sale"], _P[1], re.I)
+DOC_SALES_ORDER = _tuning.pattern(
+    "doc_type_sales_order", "Document type: sales order", "Title words of a sales order, purchase order or invoice.",
+    _P[0], [r"sales?\s+order", r"purchase\s+order", r"purchase\s+agreement", r"sales\s+agreement", r"retail\s+order",
+            r"order\s+form", r"invoice", r"unit\s+sale"], _P[1], re.I)
+DOC_QUOTE = _tuning.pattern(
+    "doc_type_quote", "Document type: quote", "Title words of a quote.", _P[0],
+    [r"quot(?:e|ation)", r"proposal", r"estimate", r"price\s+sheet"], _P[1], re.I)
+OTHER_DOCS = [(DOC_TAX_CERT, "Other (tax-exemption certificate)"), (DOC_CREDIT, "Other (credit contract)"),
+              (DOC_ID, "Other (ID)")]
+TITLES = [(DOC_BILL_OF_SALE, "Bill of sale"), (DOC_SALES_ORDER, "Sales order"), (DOC_QUOTE, "Quote")]
+DOC_TYPE_PATTERNS = ["doc_type_quote", "doc_type_bill_of_sale", "doc_type_sales_order", "doc_type_credit_contract",
+                     "doc_type_tax_certificate", "doc_type_id"]
 PRICED = re.compile(r"\$\s?\d{1,3}(?:,\d{3})+")
+AI_KIND = {"quote": "Quote", "sales_order": "Sales order", "invoice": "Sales order", "purchase_order": "Sales order",
+           "sale_contract": "Sales order", "bill_of_sale": "Bill of sale", "credit_application": "Other (credit contract)",
+           "finance": "Other (credit contract)", "warranty": "Other", "terms": "Other", "other": "Other"}
 
 
-def client_document_type(text: str, doc_type: str | None = None) -> str:
+def client_document_type(text: str, doc_type: str | None = None, ai_kind: str | None = None) -> str:
     """Quote, Bill of sale, Sales order, or Other (credit contract, tax-exemption certificate, ID)."""
     head = "\n".join((text or "").splitlines()[:20])
     priced = len(PRICED.findall(text or "")) >= 2
@@ -71,6 +92,8 @@ def client_document_type(text: str, doc_type: str | None = None) -> str:
     for rx, kind in TITLES:
         if rx.search(head):
             return kind
+    if ai_kind in AI_KIND:  # no title near the top: the AI's reading, when the AI read the quote
+        return AI_KIND[ai_kind]
     for rx, kind in TITLES:
         if rx.search(text or ""):
             return kind
@@ -372,7 +395,8 @@ def _finance_terms(doc, text: str) -> None:
 def enrich(doc, text: str) -> None:
     """Store the client's fields on the extracted document (see the module doc)."""
     _label_fields(doc, text)
-    doc.client_document_type = client_document_type(text, getattr(doc.document_type, "value", doc.document_type))
+    doc.client_document_type = client_document_type(text, getattr(doc.document_type, "value", doc.document_type),
+                                                     getattr(doc, "document_kind", None))
     doc.discounts = _discounts(doc, text)
     doc.fees = _fees(doc, text)
     doc.trade_payoff, doc.trade_description = _trade(doc, text)

@@ -409,6 +409,7 @@ def to_document(data: dict) -> ExtractedDocument:
         total=data.get("total"), offers=_offers(data.get("offers")),
         notes=_clean(data.get("notes")),
         custom_fields=custom.coerce_all(data.get("custom_fields"), "quote"),
+        document_kind=kind,
         salesperson=_clean(data.get("salesperson")),
         trade_payoff=abs(data["trade_payoff"]) if data.get("trade_payoff") else None,
         amount_financed=data.get("amount_financed"), finance_apr=data.get("finance_apr"),

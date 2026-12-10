@@ -64,6 +64,9 @@ PATTERNS: dict[str, PatternSpec] = {}
 TEXTS: dict[str, tuple[str, str, str]] = {}  # key -> (label, help, default)
 MAPPINGS: dict[str, tuple[str, str, dict[str, str]]] = {}
 FIELDS: dict[str, FieldSpec] = {}
+# The order and names the AI prompt lists the fields in (as registered). The settings page shows FIELDS in the
+# document page's order and wording instead; the prompt stays as it was.
+PROMPT_FIELDS: dict[str, str] = {}
 PROMPT = PromptSpec()
 COLUMNS: dict[str, list[str]] = {}  # table column field -> heading words
 
@@ -326,12 +329,16 @@ def prompt() -> str:
         out.extend(lst[k:] if k == slots[owner] - 1 else lst[k:k + 1])
         used[owner] = k + 1
     out.extend(general[gi:])
-    for k, f in FIELDS.items():
+    order = list(PROMPT_FIELDS) + [k for k in FIELDS if k not in PROMPT_FIELDS]
+    for k in order:
+        if k not in FIELDS:
+            continue
         if not slots[k]:
             out.extend(rules[k])
         labels = [x for x in field_rule(k).get("labels") or [] if x.strip()]
         if labels:
-            out.append(f"- {f.label}: on these documents it may be labelled " + ", ".join(f'"{x}"' for x in labels) + ".")
+            name = PROMPT_FIELDS.get(k, FIELDS[k].label)
+            out.append(f"- {name}: on these documents it may be labelled " + ", ".join(f'"{x}"' for x in labels) + ".")
     out.extend(custom_field_prompt(c) for c in custom_fields())
     return intro + "\n".join(out)
 

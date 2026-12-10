@@ -84,8 +84,8 @@ C("margin_mismatch", "Margin amount matches margin %", "Margin", "warning")
 # The client's Field List (Dec 2026). These checks set the quality state of the client's fields (Excel and document
 # page): an error or critical problem makes the field Unresolved / Conflict, so the quote isn't Trusted and goes to
 # the client's review queue; a warning is shown only. They never change whether the extraction itself is accepted.
-CF = "Client field list: Critical"
-CI = "Client field list: Important"
+CF = "Client field checks: Critical"
+CI = "Client field checks: Important"
 C("client_pricing_document", "It's a pricing document (not a credit contract, tax certificate or ID)", CF, "error",
   "Non-pricing documents in a quote packet are excluded from the prices.")
 C("client_customer_state", "Customer state is present", CF, "error", "Drives region and tax.")
@@ -103,6 +103,11 @@ C("client_serial", "Machine lines have a serial number", CI, "warning", "A possi
 C("client_fee_category", "Every fee has a category", CI, "warning",
   "Fees printed only as one total can't be split into dealer, card, government or insurance.")
 C("client_payment_type", "Cash or finance is known", CI, "warning", "Which scenario the price reflects.")
+
+# the settings page names the check groups as the document page's "Validation & pricing" card does
+for _k, _c in list(tuning.CHECKS.items()):
+    if not _c.group.startswith(("Extraction checks", "Client field checks")):
+        tuning.CHECKS[_k] = tuning.CheckSpec(_c.key, _c.label, f"Extraction checks: {_c.group}", _c.severity, _c.help)
 
 F = tuning.register_formula
 F("lines_vs_subtotal", "Quote lines add up to the subtotal",

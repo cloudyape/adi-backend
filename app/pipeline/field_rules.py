@@ -111,3 +111,56 @@ F("won_lost", "Won / lost status", "Client: context", "From Kubota's retail reco
 # Which ExtractedDocument attribute an AI-read extension field fills
 EXTENSION_ATTR = {"due_date": "due_date", "po_number": "po_number", "shipping": "shipping", "round_off": "round_off",
                   "margin_amount": "margin_amount", "margin_percent": "margin_percent", "payment_terms": "payment_terms"}
+
+
+# ---- the settings page lists the fields like the document page: same sections, order and names ----
+VP, DOC, DC, EQ, DISC, FEE, TRADE, PAY, PRINTED, CTX, OTHER = (
+    "Validation & pricing", "Document", "Dealer & customer", "Equipment", "Discounts & programs", "Fees & taxes",
+    "Trade-in", "Payment", "Totals as printed", "Context", "Other fields")
+PAGE_LAYOUT: list[tuple[str, str, str]] = [  # (field key, label on the document page, section)
+    ("net_selling_price", "Net Selling Price", VP), ("out_the_door", "Out-the-door price", VP),
+    ("quality_state", "Quality state (per critical field)", VP),
+    ("source_page", "Source file + page", DOC), ("document_type", "Document type", DOC),
+    ("document_date", "Quote / document date", DOC), ("document_number", "Quote / document number", DOC),
+    ("vendor_name", "Dealer name", DC), ("dealer_id", "Dealer ID", DC), ("customer", "Customer state, name and contact", DC),
+    ("salesperson", "Salesperson", DC), ("po_number", "PO number", DC), ("vendor_address", "Dealer contact", DC),
+    ("line_items", "Whole item table", EQ), ("line_type", "Line type", EQ), ("item_code", "Model", EQ),
+    ("description", "Description", EQ), ("quantity", "Quantity", EQ), ("list_price", "List price", EQ),
+    ("price", "Selling price", EQ), ("stock_serial", "Stock # and serial number", EQ), ("options", "Attachments / options", EQ),
+    ("program_number", "Program / bulletin numbers", DISC), ("discount_funding", "Funding source and discount type", DISC),
+    ("fee_category", "Fee category", FEE),
+    ("trade_in", "Trade value", TRADE), ("trade_payoff", "Trade payoff", TRADE), ("trade_description", "Trade make / model", TRADE),
+    ("payment_type", "Cash vs. finance", PAY), ("finance_program_code", "Finance program code", PAY),
+    ("down_payment", "Down payment", PAY), ("finance_terms", "APR, term, monthly payment, amount financed", PAY),
+    ("subtotal", "Dealer subtotal (as printed)", PRINTED), ("total", "Dealer total (as printed)", PRINTED),
+    ("won_lost", "Won / lost status", CTX), ("competitor", "Competitor mentioned", CTX),
+    ("valid_until", "Valid until", OTHER), ("offers", "Financing & offers", OTHER), ("discount_total", "Discount", OTHER),
+    ("tax_total", "Tax total", OTHER), ("shipping", "Shipping", OTHER), ("fees", "Fees", OTHER),
+    ("round_off", "Round off", OTHER), ("margin_amount", "Margin By", OTHER), ("margin_percent", "Margin By %", OTHER),
+    ("payment_terms", "Payment terms", OTHER), ("notes", "Comment / Notes", OTHER),
+]
+
+
+def _apply_page_layout() -> None:
+    from dataclasses import replace
+
+    from app.pipeline.pricing import DOC_TYPE_PATTERNS
+
+    fields = dict(tuning.FIELDS)
+    tuning.PROMPT_FIELDS.update({k: f.label for k, f in fields.items()})  # the AI prompt keeps its order and names
+    # One "Document type": the keyword rule (its words, by category) decides from a title near the top; otherwise
+    # the AI's reading of the document's kind (its AI rule below) is used. The separate "Type" entry is gone.
+    fields.pop("client_document_type", None)
+    fields.pop("due_date", None)  # not on the document page
+    fields["document_type"] = replace(
+        fields["document_type"], patterns=tuple(DOC_TYPE_PATTERNS),
+        help="Quote, Bill of sale, Sales order or Other (credit contract, tax-exemption certificate, ID). The words "
+             "below decide when one is printed as a title near the top; otherwise the AI's reading (its AI rule) "
+             "is used, then the words anywhere on the page. Other documents are excluded from the prices.")
+    ordered = {k: replace(fields.pop(k), label=label, group=group) for k, label, group in PAGE_LAYOUT if k in fields}
+    ordered.update(fields)  # anything added later keeps its own group, after these
+    tuning.FIELDS.clear()
+    tuning.FIELDS.update(ordered)
+
+
+_apply_page_layout()

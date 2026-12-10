@@ -520,20 +520,34 @@ def delete_dealer(dealer_id: int, session: Session = Depends(get_session)) -> di
     return {"deleted": dealer_id}
 
 
+@app.get("/api/export/all-data")
 @app.get("/api/export/all-data.xlsx")
-def export_all_data(request: Request, status: list[str] = Query(default=[]), session: Session = Depends(get_session),
+def export_all_data(request: Request, status: list[str] = Query(default=[]), format: str = "xlsx",
+                    period: str | None = None, date_from: str | None = Query(None, alias="from"),
+                    date_to: str | None = Query(None, alias="to"), session: Session = Depends(get_session),
                     user: User = Depends(current_user)) -> Response:
-    """Every field in the client's Field List layout: Quotes, Line items, Discounts, Fees & taxes, Field guide, NSP rules."""
+    """Every field in the document page's layout, as xlsx (Quotes, Line items, Discounts, Fees & taxes, Field guide,
+    NSP rules) or csv (the Quotes sheet). period: 1m, 3m, 6m (by date received, up to today), custom (from / to,
+    not later than today) or all."""
     from urllib.parse import urlsplit
 
     from app import client_export
 
+    if format not in ("xlsx", "csv"):
+        raise HTTPException(400, "format must be xlsx or csv")
+    try:
+        start, end = client_export.period_range(period, date_from, date_to)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     ref = urlsplit(request.headers.get("referer") or "")
     base = f"{ref.scheme}://{ref.netloc}" if ref.scheme and ref.netloc else str(request.base_url)
     owner = None if user.is_admin else user.id  # a worker gets only the quotes they uploaded
-    return Response(client_export.all_data(session, base, status or None, owner_id=owner),
-                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    headers={"Content-Disposition": 'attachment; filename="All quote data.xlsx"'})
+    body = client_export.all_data(session, base, status or None, owner_id=owner, received_from=start,
+                                  received_to=end, fmt=format)
+    name = "All quote data" + (f" {start} to {end}" if start else "")
+    media = "text/csv; charset=utf-8" if format == "csv" else \
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    return Response(body, media_type=media, headers={"Content-Disposition": f'attachment; filename="{name}.{format}"'})
 
 
 @app.get("/api/export/quotes.xlsx")

@@ -207,7 +207,7 @@ def test_all_data_export_has_every_field(client):
     assert wb.sheetnames == ["Quotes", "Line items", "Discounts", "Fees & taxes", "Field guide", "NSP rules"]
     groups = [c.value for c in wb["Quotes"][1]]
     head = [c.value for c in wb["Quotes"][2]]
-    assert groups[0] == "Document" and "Calculated" in groups and "Quality (critical fields)" in groups
+    assert groups[0] == "Validation & pricing" and "Document" in groups and "Other fields" in groups
     for col in ("Source file", "Document type", "Quote / document date", "Dealer name", "Dealer ID", "Customer state",
                 "Trade payoff", "Cash vs. finance", "Net Selling Price", "Out-the-door price", "Competitor mentioned",
                 "Trusted (all critical confirmed)", "Salesperson", "Link"):
@@ -216,4 +216,33 @@ def test_all_data_export_has_every_field(client):
     mine = next(r for r in rows if r[head.index("Source file")] == "all_data.pdf")
     assert mine[head.index("Net Selling Price")] is not None and mine[head.index("Out-the-door price")] is not None
     items = [c.value for c in wb["Line items"][1]]
-    assert "Line type" in items and "Selling price per line" in items and wb["Line items"].max_row >= 2
+    assert "Line type" in items and "Selling price" in items and wb["Line items"].max_row >= 2
+
+
+def test_all_data_download_as_csv_and_by_period(client):
+    import csv
+    import io
+    from datetime import date
+
+    from app.client_export import months_ago, period_range
+    from tests.samples import dealer_quote_pdf
+
+    client.post("/api/documents/upload", files={"files": ("period.pdf", dealer_quote_pdf() + b"\n%period", "application/pdf")})
+    r = client.get("/api/export/all-data?format=csv&period=1m")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/csv")
+    rows = list(csv.reader(io.StringIO(r.content.decode("utf-8-sig"))))
+    head = rows[0]
+    assert head[0] == "Source File" and len(head) == len(set(head))  # unique names
+    assert not {"Doc ID", "Line Number", "Quote Row", "Pages", "Currency"} & set(head)
+    for col in ("Dealer Name", "Customer State", "Net Selling Price", "Out The Door Price", "Equipment", "Model", "Line Amount"):
+        assert col in head, col
+    assert len(rows) > 1 and all(row[0] for row in rows[1:])  # every line carries its source file
+    assert client.get("/api/export/all-data?format=xlsx&period=6m").status_code == 200
+    today = date.today().isoformat()
+    assert client.get(f"/api/export/all-data?period=custom&from={today}&to={today}").status_code == 200
+    assert client.get("/api/export/all-data?period=custom&from=2020-01-01&to=2999-01-01").status_code == 400  # future
+    assert client.get("/api/export/all-data?format=pdf").status_code == 400
+    old = client.get("/api/export/all-data?format=csv&period=custom&from=2020-01-01&to=2020-01-31")
+    assert len(list(csv.reader(io.StringIO(old.content.decode("utf-8-sig"))))) == 1  # nothing received then
+    assert months_ago(date(2026, 3, 31), 1) == date(2026, 2, 28)
+    assert period_range("3m", None, None, today=date(2026, 12, 11)) == (date(2026, 9, 11), date(2026, 12, 11))

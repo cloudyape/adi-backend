@@ -139,8 +139,8 @@ def test_non_pricing_documents_are_excluded_from_prices():
 
     data = {"client_document_type": "Other (credit contract)", "subtotal": 50000.0, "total": 50000.0}
     q = quote_sheets(data, source="x.pdf", pages=None, status="extracted", error=None, link=None)["quote"]
-    assert q[("Calculated", "Net Selling Price")] is None
-    assert q[("Quality (critical fields)", "Trusted (all critical confirmed)")] == "No (not a pricing document)"
+    assert q[("Validation & pricing", "Net Selling Price")] is None
+    assert q[("Validation & pricing", "Trusted (all critical confirmed)")] == "No (not a pricing document)"
 
 
 def test_kubota_quote_tool_purchase_options_table():
@@ -238,7 +238,7 @@ def test_document_page_gets_the_client_view(client=None):
         with session_scope() as s:
             process_document(s, doc_id)
         view = c.get(f"/api/documents/{doc_id}").json()["client"]
-    assert [g["group"] for g in view["groups"]][:3] == ["Document", "Dealer & customer", "Equipment"]
+    assert [g["group"] for g in view["groups"]][:3] == ["Validation & pricing", "Document", "Dealer & customer"]
     assert set(view["quality"]) >= {"Document type", "Customer state", "Net Selling Price", "Out-the-door price"}
     assert isinstance(view["issues"], list) and "discounts" in view and "fees" in view
 
@@ -248,3 +248,74 @@ def test_entered_prices_win_over_the_calculation():
             "net_selling_price": 48000.0, "out_the_door_price": 51000.0}
     c = pricing.calculate(data, is_machine)
     assert (c["nsp"], c["otd"], c["nsp_with_dealer_fees"], c["nsp_basis"]) == (48000.0, 51000.0, 50000.0, "entered by a reviewer")
+
+
+def test_document_type_title_first_then_ai_then_words_and_words_are_editable():
+    from app import tuning
+
+    assert pricing.client_document_type("BILL OF SALE\nKubota KX040", ai_kind="quote") == "Bill of sale"  # title wins
+    body = "\n".join(["Kubota KX040-4"] * 25) + "\nThis quote is valid 30 days"
+    assert pricing.client_document_type(body, ai_kind="sales_order") == "Sales order"  # no title: the AI's reading
+    assert pricing.client_document_type(body) == "Quote"  # no AI: the words anywhere
+    assert pricing.client_document_type("CREDIT APPLICATION\nName", ai_kind="quote") == "Other (credit contract)"
+    data = tuning.defaults()
+    data["patterns"]["doc_type_sales_order"] = data["patterns"]["doc_type_sales_order"] + [r"deal\s+sheet"]
+    with tuning.use(data):  # a word added on the settings page
+        assert pricing.client_document_type("DEAL SHEET\nKubota KX040") == "Sales order"
+
+
+def test_settings_show_one_document_type_with_its_words_and_ai_rule():
+    from app import tuning
+
+    tuning._ensure_registered()
+    assert "client_document_type" not in tuning.FIELDS
+    f = tuning.FIELDS["document_type"]
+    assert (f.label, f.group) == ("Document type", "Document") and "doc_type_quote" in f.patterns
+    assert tuning.field_rule("document_type")["ai_rule"]  # the AI rule (document kind) is on it
+
+
+def test_csv_rows_follow_the_line_items_layout():
+    from app.client_export import csv_rows
+
+    data = {"document_number": "Q1", "document_date": "2026-06-30", "vendor": {"name": "Eberhard Equipment"},
+            "buyer": {"name": "A-M Electric Service, Inc."},
+            "line_items": [{"model": "U10-5", "description": "Minimal tail swing excavator", "quantity": 1, "base_price": 28999.0,
+                            "serial_number": "KBCAZ16CJP3G11119",
+                            "options": [{"name": "K9943A 3in retractable seat belt", "price": None},
+                                        {"name": "04MHD18 18in pin-on bucket w/ cutting edge", "price": 800.0, "stock_number": "4290"},
+                                        {"name": "AT&T TIER 3 TELEMATICS MODEM Kubota DCU6770", "price": 423.18}]}]}
+    rows = csv_rows(data, 1)
+    assert [(r["Line Number"], r["Category"], r["Model"], r["Line Amount"]) for r in rows] == [
+        (1, "Machine", "U10-5", 28999.0), (2, "Option / accessory", "K9943A", None), (3, "Attachment", "04MHD18", 800.0),
+        (4, "Option / accessory", "DCU6770", 423.18)]
+    assert rows[3]["Description"] == "AT&T TIER 3 TELEMATICS MODEM"  # make and model have their own columns
+    assert rows[3]["Make"] == "Kubota" and rows[0]["Quantity"] == 1
+    assert rows[0]["Make"] == "Kubota" and rows[1]["Line Notes"] == "Included - no separate price shown"
+    assert rows[2]["Stock Number"] == "4290" and {r["Equipment"] for r in rows} == {"Kubota U10-5"}
+
+
+def test_csv_drops_page_footers_and_cleans_descriptions():
+    from app.client_export import clean_description, csv_rows
+
+    assert clean_description("KUBOTA SSV7SHFRC ? Machine ~ KBCZIMICPSGHH4254 AC Enclosed Cab", "SSV75HFRC", None) == \
+        "AC Enclosed Cab"
+    data = {"line_items": [{"model": "SSV75HFRC", "base_price": 57646.0, "quantity": 1,
+                            "options": [{"name": "ofw507 8. cdkglobal-id_net:20208/CGI-BIN/LANSAWEB 7WEBEVENT", "price": None}]}]}
+    assert len(csv_rows(data, 5)) == 1
+
+
+def test_flat_csv_repeats_quote_fields_and_flags_the_first_line():
+    import csv
+    import io
+
+    from app.client_export import CSV_COLUMNS, csv_rows, flat_rows, to_csv
+
+    data = {"line_items": [{"model": "SVL97-3HFCC", "quantity": 1, "base_price": 87515.46,
+                            "options": [{"name": "DCU6770 telematics modem", "price": 423.18}]}]}
+    quote = {("Dealer & customer", "Dealer name"): "Linder Turf & Tractor", ("Validation & pricing", "Net Selling Price"): 91500.0,
+             ("Document", "Quote / document date"): "2026-02-03"}
+    rows = list(csv.DictReader(io.StringIO(to_csv(flat_rows(quote, csv_rows(data, 4))).decode("utf-8-sig"))))
+    assert list(rows[0]) == CSV_COLUMNS
+    assert [r["Dealer Name"] for r in rows] == ["Linder Turf & Tractor"] * 2  # repeated on every line
+    assert rows[1]["Net Selling Price"] == "91500" and "Quote Row" not in rows[0]
+    assert rows[0]["Unit Price"] == "87515.46" and rows[0]["Document Date"] == "2026-02-03"

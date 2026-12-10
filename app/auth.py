@@ -39,7 +39,7 @@ WORKER_ALLOWED = [
     ("GET", r"/api/health"), ("GET", r"/api/me"), ("GET", r"/api/config"), ("GET", r"/api/settings"),
     ("GET", r"/api/documents"), ("GET", r"/api/documents/\d+"), ("GET", r"/api/documents/\d+/file"),
     ("POST", r"/api/documents/upload"), ("POST", r"/api/documents/\d+/review"), ("POST", r"/api/documents/\d+/reprocess"),
-    ("GET", r"/api/export/all-data\.xlsx"),  # their own quotes only (checked in the endpoint)
+    ("GET", r"/api/export/all-data(?:\.xlsx)?"),  # their own quotes only (checked in the endpoint)
 ]
 OPEN = {"/api/health"}
 

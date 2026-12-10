@@ -111,6 +111,7 @@ class ExtractedDocument(BaseModel):
     custom_fields: dict[str, Any] = Field(default_factory=dict, description="Values of custom fields (settings page)")
     # The client's pricing view (app/pipeline/pricing.py): filled from the document text after extraction
     client_document_type: str | None = Field(None, description="Quote, Bill of sale, Sales order or Other (...)")
+    document_kind: str | None = Field(None, description="The AI's reading of the document's kind (quote, sales_order, ...)")
     discounts: list[dict] | None = Field(None, description="Each discount: {label, amount, funding, type, program, nsp}")
     fees: list[dict] | None = Field(None, description="Each fee or tax: {label, amount, category, declined, nsp, otd}")
     trade_payoff: float | None = Field(None, description="Lien payoff on the trade, separate from the trade value")
