@@ -25,7 +25,20 @@ VARIABLES: dict[str, str] = {
     "margin_amount": "Margin By", "margin_percent": "Margin By %",
     "line_sum": "Sum of the quote lines' amounts (only when every line has an amount)",
     "taxes": "Tax total (same as tax_total)",
+    # the client's pricing view (app/pipeline/pricing.py)
+    "equipment": "Machine + purchased attachments (selling prices, one row per unit)",
+    "net_selling_price": "Net Selling Price (machine + attachments - all discounts)",
+    "out_the_door": "Out-the-door price (NSP + warranty + all fees and taxes)",
+    "dealer_discounts": "Dealer-funded discounts", "kubota_discounts": "Kubota-funded discounts",
+    "unclear_discounts": "Discounts with unclear funding", "finance_programs": "Finance-rate programs (not in price)",
+    "dealer_fees": "Dealer fees (doc/admin, set-up, freight, assembly)", "card_fees": "Card processing fees",
+    "government_fees": "Government fees and taxes", "insurance": "Insurance financed into the deal",
+    "warranty": "Extended warranty purchased", "trade_payoff": "Trade payoff", "amount_financed": "Amount financed",
 }
+PRICING = {"equipment": "equipment", "net_selling_price": "nsp", "out_the_door": "otd",
+           "dealer_discounts": "dealer_discounts", "kubota_discounts": "kubota_discounts",
+           "unclear_discounts": "unclear_discounts", "finance_programs": "finance_programs", "dealer_fees": "dealer_fees",
+           "card_fees": "card_fees", "government_fees": "government", "insurance": "insurance", "warranty": "warranty"}
 OP = re.compile(r"<=|>=|=|<|>")
 NUMBER = re.compile(r"\d+(?:\.\d+)?$")
 
@@ -90,6 +103,16 @@ def values(doc: ExtractedDocument, extra: frozenset[str] = frozenset()) -> dict[
     lines = doc.line_items
     v["line_sum"] = sum(li.amount or 0 for li in lines) if lines and all(li.amount is not None for li in lines) else None
     v["taxes"] = doc.tax_total
+    try:
+        from app.pipeline import pricing
+        from app.pipeline.kubota import is_machine
+
+        calc = pricing.calculate(doc.model_dump(mode="json"), is_machine)
+        for name, key in PRICING.items():
+            v[name] = calc.get(key)
+    except Exception:  # noqa: BLE001 - a pricing problem never breaks the other checks
+        for name in PRICING:
+            v[name] = None
     return v
 
 

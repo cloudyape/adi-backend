@@ -148,6 +148,10 @@ def _discounts(doc, text: str) -> list[dict]:
         elif re.search(r"\b(sale|selling|your|customer|discounted|net)\s*price\b", low) and "total" not in low:
             prices.setdefault("sale", value)
     netted = round(prices["list"] - prices["sale"], 2) if {"list", "sale"} <= prices.keys() else None
+    machines = [li for li in doc.line_items or [] if getattr(li, "model", None)] if hasattr(doc, "line_items") else []
+    if "list" in prices and len(machines) == 1 and machines[0].msrp is None and \
+            (machines[0].base_price is None or prices["list"] >= machines[0].base_price):
+        machines[0].msrp = prices["list"]  # "LIST PRICE: $69,722" printed under the one machine
     for r in rows:
         r.update(classify_discount(r["label"], dealer))
         # "LIST PRICE 69,722 / SALE PRICE 57,646 / DISCOUNT 12,076": the line price is already after it
@@ -211,6 +215,51 @@ def _fees(doc, text: str) -> list[dict]:
     return rows
 
 
+# ---------- salesperson, trade payoff, finance: the default fields' values, or their labels as a fallback ----------
+LABEL_FIELDS: list[dict] = [
+    {"key": "salesperson", "label": "Salesperson", "type": "text", "level": "quote",
+     "labels": [r"sales\s*person", r"salesman", r"sales\s*rep(?:resentative)?", r"sales\s*consultant", r"quoted\s+by",
+                r"prepared\s+by"],
+     "words": ["Salesperson", "Salesman", "Sales Rep", "Quoted By", "Prepared By"],
+     "ai_rule": "The dealership employee who prepared or sold the quote (a person's name, not the dealership)."},
+    {"key": "payoff_amount", "label": "Trade payoff", "type": "number", "level": "quote",
+     "labels": [r"pay\s*-?\s*off\s*amount", r"trade(?:[\s-]*in)?\s*pay\s*-?\s*off", r"lien\s*pay\s*-?\s*off", r"payoff"],
+     "words": ["Payoff Amount", "Trade Payoff", "Lien Payoff"],
+     "ai_rule": "Loan payoff owed on the trade-in, added back to the amount due (positive number)."},
+    {"key": "amount_financed", "label": "Amount financed", "type": "number", "level": "quote",
+     "labels": [r"amount\s*financed", r"amount\s*to\s*(?:be\s*)?financed?"],
+     "words": ["Amount Financed", "Amount to Finance"],
+     "ai_rule": "The amount financed, when the quote shows financing."},
+    {"key": "finance_apr", "label": "Finance APR %", "type": "number", "level": "quote",
+     "labels": [r"apr\b", r"annual\s*percentage\s*rate", r"interest\s*rate", r"finance\s*rate"],
+     "words": ["APR", "Rate", "Interest Rate"],
+     "ai_rule": "The finance rate in percent (0 for a 0% offer), when the quote shows financing."},
+    {"key": "finance_term_months", "label": "Finance term (months)", "type": "number", "level": "quote",
+     "labels": [r"term\s*\(?(?:in\s*)?months?\)?", r"finance\s*term", r"no\.?\s*of\s*payments"],
+     "words": ["Term (months)", "Finance Term", "No. of Payments"],
+     "ai_rule": "The finance term in months, when the quote shows financing."},
+    {"key": "monthly_payment", "label": "Monthly payment", "type": "number", "level": "quote",
+     "labels": [r"monthly\s*payment", r"est(?:imated)?\.?\s*(?:monthly\s*)?payment", r"payment\s*amount"],
+     "words": ["Monthly Payment", "Est. Payment", "Payment Amount"],
+     "ai_rule": "The monthly payment, when the quote shows financing."},
+]
+LABEL_ATTR = {"salesperson": "salesperson", "payoff_amount": "trade_payoff", "amount_financed": "amount_financed",
+              "finance_apr": "finance_apr", "finance_term_months": "finance_term_months", "monthly_payment": "monthly_payment"}
+
+
+def _label_fields(doc, text: str) -> None:
+    """Salesperson, trade payoff and the finance figures from the words printed before them, unless already read."""
+    from app.pipeline import custom
+
+    cf = getattr(doc, "custom_fields", None) or {}
+    values = {k: getattr(doc, attr, None) if getattr(doc, attr, None) is not None else cf.get(k)
+              for k, attr in LABEL_ATTR.items()}  # the default fields (Settings) first, read by the AI or their labels
+    custom._fill_from_labels(LABEL_FIELDS, values, text or "", False)
+    for k, attr in LABEL_ATTR.items():
+        if getattr(doc, attr, None) is None and values.get(k) is not None:
+            setattr(doc, attr, values[k])
+
+
 # ---------- trade, payment, competitor ----------
 BRANDS = (r"john\s+deere|deere|case|bobcat|caterpillar|cat|takeuchi|jcb|new\s+holland|kioti|mahindra|yanmar|"
           r"massey\s+ferguson|massey|ls\s+tractor|volvo|komatsu|hitachi|develon|doosan|gehl|wacker\s+neuson|"
@@ -224,7 +273,7 @@ PAYOFF = re.compile(r"(?i)\b(pay[-\s]?off|amount\s+owed|lien|balance\s+owed|less
 def _trade(doc, text: str) -> tuple[float | None, str | None]:
     payoff = next((abs(float(d["amount"])) for d in doc.deductions or [] if d.get("kind") == "payoff" and d.get("amount")), None)
     if payoff is None:
-        payoff = (doc.custom_fields or {}).get("payoff_amount")
+        payoff = getattr(doc, "trade_payoff", None)
     if payoff is None:
         for label, value in _lines_with_amounts(text):
             if PAYOFF.search(label) and not TOTAL_LINE.search(label):
@@ -245,9 +294,9 @@ def _trade(doc, text: str) -> tuple[float | None, str | None]:
 
 
 def _payment(doc, text: str) -> tuple[str | None, str | None]:
-    cf = doc.custom_fields or {}
+    cf = {k: getattr(doc, k, None) for k in ("amount_financed", "monthly_payment", "finance_apr", "finance_term_months")}
     code = FINANCE_CODE.search(text or "")
-    finance = any(cf.get(k) for k in ("amount_financed", "monthly_payment", "finance_apr", "finance_term_months")) \
+    finance = any(v is not None for v in cf.values()) \
         or bool(code) or any((o.get("kind") in ("finance_rate", "payment_plan")) for o in doc.offers or [])
     if re.search(r"(?i)\b(cash\s+(?:price|sale|transaction|deal)|paid\s+in\s+full|cash\s+with\s+order)\b", text or "") and \
             not (cf.get("amount_financed") or cf.get("monthly_payment")):
@@ -268,13 +317,69 @@ def _competitor(text: str) -> str | None:
     return None
 
 
+APR = re.compile(r"(?i)\b(?:est\.?\s*)?apr\s*[:=]?\s*(\d{1,2}(?:\.\d{1,3})?)\s*%|(\d{1,2}\.\d{1,3})\s*%\s*apr\b")
+TERM = re.compile(r"(?i)\bterm\s*[:=]?\s*(\d{2,3})\s*(?:months?|mos?\.?)\b|\b(\d{2,3})\s*(?:months?|mos?\.?)\s+term\b")
+QUOTE_TOOL_ROW = re.compile(r"^\s*(Finance|Cash|Lease)\b(.*)$", re.I | re.M)
+MONEY = re.compile(r"\$\s?(?:\d{1,3}(?:,\d{3})*|\d*)\.\d{2}")
+
+
+def _quote_tool_purchase_options(doc, text: str) -> None:
+    """Kubota Quote Tool "Purchase Options" table: Sub-Total, Incentives, Total After Incentives, Est. Taxes,
+    Equipment Total, Down Payment, Est. KTAC Insurance, Amount Financed at Rate, at 0%, Est. Monthly Payment."""
+    if not re.search(r"(?i)purchase\s+options", text or "") or not re.search(r"(?i)financed\s+at|amount\s+financed|monthly", text or ""):
+        return
+    for m in QUOTE_TOOL_ROW.finditer(text):
+        vals = [_amount(v) or 0.0 for v in MONEY.findall(m.group(2))]
+        if len(vals) < 10:
+            continue
+        sub, incentives, _after, tax, _equip, down, insurance, at_rate, at_zero, monthly = vals[:10]
+        doc.payment_type = doc.payment_type or ("Finance" if m.group(1).lower() == "finance" else m.group(1).capitalize())
+        if doc.tax_total is None and tax:
+            doc.tax_total = tax
+        if doc.down_payment is None and down:
+            doc.down_payment = down
+        if getattr(doc, "amount_financed", None) is None and (at_rate or at_zero):
+            doc.amount_financed = round(at_rate + at_zero, 2)
+        if getattr(doc, "monthly_payment", None) is None and monthly:
+            doc.monthly_payment = monthly
+        if incentives:
+            doc.discounts.append({"label": "Incentives (Kubota Quote Tool)", "amount": incentives, "funding": "Kubota",
+                                  "type": "Kubota program", "program": None, "nsp": "Subtract", "netted": False})
+        if insurance and not any(f["category"] == "Insurance" for f in doc.fees):
+            doc.fees.append({"label": "Est. KTAC insurance", "amount": insurance, "category": "Insurance",
+                             "declined": False, "nsp": "Exclude", "otd": "Exclude"})
+        if tax and not any(f["category"] == "Government fee & tax" for f in doc.fees):
+            doc.fees.append({"label": "Est. taxes", "amount": tax, "category": "Government fee & tax",
+                             "declined": False, "nsp": "Exclude", "otd": "Include"})
+        return
+
+
+def _finance_terms(doc, text: str) -> None:
+    """APR and term wherever printed (not just the first mention: disclaimers say "APR" too)."""
+    if getattr(doc, "finance_apr", None) is None:
+        for m in APR.finditer(text or ""):
+            v = float(m.group(1) or m.group(2))
+            if 0 <= v <= 30:
+                doc.finance_apr = v
+                break
+    if getattr(doc, "finance_term_months", None) is None:
+        for m in TERM.finditer(text or ""):
+            v = int(m.group(1) or m.group(2))
+            if 6 <= v <= 120:
+                doc.finance_term_months = float(v)
+                break
+
+
 def enrich(doc, text: str) -> None:
     """Store the client's fields on the extracted document (see the module doc)."""
+    _label_fields(doc, text)
     doc.client_document_type = client_document_type(text, getattr(doc.document_type, "value", doc.document_type))
     doc.discounts = _discounts(doc, text)
     doc.fees = _fees(doc, text)
     doc.trade_payoff, doc.trade_description = _trade(doc, text)
+    _finance_terms(doc, text)
     doc.payment_type, doc.finance_program_code = _payment(doc, text)
+    _quote_tool_purchase_options(doc, text)
     programs = [p for p in dict.fromkeys(r["program"] for r in doc.discounts if r.get("program"))]
     for m in PROGRAM_NO.finditer(text or ""):
         p = (m.group(1) or m.group(2)).strip()
@@ -373,7 +478,7 @@ def calculate(data: dict, is_machine) -> dict:
     otd = None if nsp is None else nsp + warranty + dealer_fees + by_cat.get("Card processing fee", 0) + \
         by_cat.get("Government fee & tax", 0)
     return {
-        "units": units, "nsp": _r(nsp), "nsp_with_dealer_fees": _r(None if nsp is None else nsp + dealer_fees),
+        "units": units, "equipment": _r(equip_total) if equipment else None, "nsp": _r(nsp), "nsp_with_dealer_fees": _r(None if nsp is None else nsp + dealer_fees),
         "otd": _r(otd), "nsp_basis": basis, "discounts": discounts, "fees": fees,
         "dealer_discounts": _r(sum(d["amount"] for d in discounts if d.get("funding") == "Dealer" and d.get("nsp") == "Subtract")),
         "kubota_discounts": _r(sum(d["amount"] for d in discounts if d.get("funding") == "Kubota" and d.get("nsp") == "Subtract")),
@@ -426,3 +531,31 @@ def quality(values: dict, status: str, error: str | None, calc: dict) -> dict[st
         else:
             out[field] = PROBABLE
     return out
+
+
+# ---------- the client's rules as formula checks (Settings → Checks → Formulas) ----------
+def _register_formulas() -> None:
+    from app import tuning
+
+    tuning.register_formula(
+        "client_net_selling_price", "Net Selling Price (client rule)",
+        "net_selling_price = equipment - [dealer_discounts] - [kubota_discounts] - [unclear_discounts]", "warning",
+        "Machine + purchased attachments - all discounts (dealer, Kubota, unclear). Finance-rate programs, warranty, "
+        "fees, taxes, insurance, trade-in, payoff and down payment stay out. Fails when the quote's lines don't add up.")
+    tuning.register_formula(
+        "client_out_the_door", "Out-the-door price (client rule)",
+        "out_the_door = net_selling_price + [warranty] + [dealer_fees] + [card_fees] + [government_fees]", "warning",
+        "Net Selling Price + purchased extended warranty + all fees and taxes; before trade-in and down payment. "
+        "Insurance is left out.")
+    tuning.register_formula(
+        "client_discount_split", "Discounts by funding add up to the discount total",
+        "discount_total = [dealer_discounts] + [kubota_discounts] + [unclear_discounts] + [finance_programs]", "warning",
+        "Every discount on the quote is classified as dealer, Kubota, unclear or a finance-rate program.")
+    tuning.register_formula(
+        "client_printed_total", "Printed total matches the out-the-door price",
+        "total = out_the_door + [insurance] - [trade_in] + [trade_payoff] - [down_payment]", "warning",
+        "Reconciles the dealer's printed total with the calculated out-the-door price. Off by default: switch it on "
+        "once the fee and tax rules have been signed off.", enabled=False)
+
+
+_register_formulas()

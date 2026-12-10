@@ -84,35 +84,17 @@ CUSTOM_LEVELS = ("quote", "line")
 
 # Extra fields every install reads out of the box (editable and removable on the Settings page). Chosen from the
 # labels most often printed on dealer quotes. `labels` are patterns for the words printed before the value.
-DEFAULT_FIELDS_VERSION = 1  # bump when adding defaults: existing settings then gain the new ones once
-DEFAULT_CUSTOM_FIELDS: list[dict] = [
+DEFAULT_FIELDS_VERSION = 4  # bump when the defaults change: existing settings are brought in line once
+DEFAULT_CUSTOM_FIELDS: list[dict] = [  # Dec 2026: the client's salesperson, trade payoff and finance fields
     {"key": "salesperson", "label": "Salesperson", "type": "text", "level": "quote",
      "labels": [r"sales\s*person", r"salesman", r"sales\s*rep(?:resentative)?", r"sales\s*consultant", r"quoted\s+by",
                 r"prepared\s+by"],
      "words": ["Salesperson", "Salesman", "Sales Rep", "Quoted By", "Prepared By"],
      "ai_rule": "The dealership employee who prepared or sold the quote (a person's name, not the dealership)."},
-    {"key": "customer_number", "label": "Customer #", "type": "text", "level": "quote",
-     "labels": [r"customer\s*(?:#|no\.?|number)", r"cust\.?\s*(?:#|no\.?)", r"account\s*(?:#|no\.?|number)"],
-     "words": ["Customer #", "Customer No.", "Account #"],
-     "ai_rule": "The dealer's account / customer number for the buyer."},
-    {"key": "total_cash_price", "label": "Total cash price", "type": "number", "level": "quote",
-     "labels": [r"total\s*cash\s*price", r"cash\s*price"],
-     "words": ["Total Cash Price", "Cash Price"],
-     "ai_rule": "The printed cash price of the deal before trade-in, payoff and down payment."},
-    {"key": "doc_fee", "label": "Doc / setup fee", "type": "number", "level": "quote",
-     "labels": [r"doc(?:ument(?:ation)?)?\.?\s*fees?(?:\s*(?:and|&)\s*set\s*-?\s*up\s*fees?)?", r"set\s*-?\s*up\s*fees?",
-                r"(?:dealer\s*)?prep(?:aration)?\s*fees?"],
-     "words": ["Doc Fee", "Document Fee and Set Up Fee", "Setup Fee", "Prep Fee"],
-     "ai_rule": "Documentation, setup or preparation fee charged on the quote."},
     {"key": "payoff_amount", "label": "Trade payoff", "type": "number", "level": "quote",
      "labels": [r"pay\s*-?\s*off\s*amount", r"trade(?:[\s-]*in)?\s*pay\s*-?\s*off", r"lien\s*pay\s*-?\s*off", r"payoff"],
      "words": ["Payoff Amount", "Trade Payoff", "Lien Payoff"],
      "ai_rule": "Loan payoff owed on the trade-in, added back to the amount due (positive number)."},
-    {"key": "amount_due", "label": "Balance due", "type": "number", "level": "quote",
-     "labels": [r"total\s*amount\s*due", r"balance\s*(?:due|owed|to\s*be\s*paid(?:\s*by)?)", r"amount\s*(?:due|owing)",
-                r"net\s*(?:due|amount\s*due)", r"cash\s*due"],
-     "words": ["Total Amount Due", "Balance Due", "Balance Owed", "Balance to be Paid by", "Amount Due"],
-     "ai_rule": "What the customer still has to pay after trade-in, payoff and down payment."},
     {"key": "amount_financed", "label": "Amount financed", "type": "number", "level": "quote",
      "labels": [r"amount\s*financed", r"amount\s*to\s*(?:be\s*)?financed?"],
      "words": ["Amount Financed", "Amount to Finance"],
@@ -129,28 +111,10 @@ DEFAULT_CUSTOM_FIELDS: list[dict] = [
      "labels": [r"monthly\s*payment", r"est(?:imated)?\.?\s*(?:monthly\s*)?payment", r"payment\s*amount"],
      "words": ["Monthly Payment", "Est. Payment", "Payment Amount"],
      "ai_rule": "The monthly payment, when the quote shows financing."},
-    {"key": "tax_exempt_cert", "label": "Tax-exempt cert #", "type": "text", "level": "quote",
-     "labels": [r"exempt\s*tax\s*cert(?:ificate)?\s*#?", r"tax\s*exempt(?:ion)?\s*(?:cert(?:ificate)?|#|no\.?|number)",
-                r"ag\s*exempt(?:ion)?\s*(?:#|no\.?|number)"],
-     "words": ["Exempt Tax Cert #", "Tax Exemption #", "Ag Exemption #"],
-     "ai_rule": "The buyer's sales-tax exemption certificate number (farm / ag exemptions)."},
-    {"key": "delivery_date", "label": "Delivery date", "type": "date", "level": "quote",
-     "labels": [r"delivery\s*date", r"est(?:imated)?\.?\s*delivery", r"ship\s*date", r"date\s*of\s*delivery"],
-     "words": ["Delivery Date", "Est. Delivery", "Ship Date"],
-     "ai_rule": "The promised or estimated delivery date."},
-    {"key": "year", "label": "Year", "type": "number", "level": "line",
-     "labels": [r"model\s*year", r"year", r"yr"],
-     "words": ["Year", "Model Year", "Yr"],
-     "ai_rule": "The machine's model year (four digits), when printed."},
-    {"key": "condition", "label": "New / used", "type": "text", "level": "line",
-     "labels": [r"condition", r"new\s*/\s*used"],
-     "words": ["Condition", "New / Used"],
-     "ai_rule": "'New' or 'Used' as printed for the machine."},
-    {"key": "hours", "label": "Hours", "type": "number", "level": "line",
-     "labels": [r"hours", r"hrs\.?", r"hour\s*meter"],
-     "words": ["Hours", "Hrs", "Hour Meter"],
-     "ai_rule": "The machine's hour-meter reading (used machines), when printed."},
 ]
+CLEARED_FIELDS_VERSION = 2  # settings saved before this version lose their custom fields once
+CLIENT_FORMULAS_VERSION = 3  # settings saved before this version gain the client's pricing formulas once
+CLIENT_FIELDS_VERSION = 4  # settings saved before this version gain the six client default fields once
 
 
 def _compile(spec: PatternSpec, fragments: tuple[str, ...]) -> re.Pattern:
@@ -231,9 +195,9 @@ def register_check(key: str, label: str, group: str, severity: str, help: str = 
     CHECKS[key] = CheckSpec(key, label, group, severity, help)
 
 
-def register_formula(key: str, label: str, formula: str, severity: str, help: str = "") -> None:
+def register_formula(key: str, label: str, formula: str, severity: str, help: str = "", enabled: bool = True) -> None:
     FORMULAS[:] = [f for f in FORMULAS if f["key"] != key] + [
-        {"key": key, "label": label, "formula": formula, "severity": severity, "help": help, "enabled": True}]
+        {"key": key, "label": label, "formula": formula, "severity": severity, "help": help, "enabled": enabled}]
 
 
 def _default_validations() -> dict:
@@ -290,7 +254,7 @@ def _rule_bullets(text: str) -> list[str]:
 # ---------- reading the current value ----------
 def _ensure_registered() -> None:
     # Importing the modules registers their defaults.
-    from app.pipeline import address, field_rules, kubota, validation  # noqa: F401
+    from app.pipeline import address, field_rules, kubota, pricing, validation  # noqa: F401
     from app.pipeline.engines import llm, rules, us_quote  # noqa: F401
 
 
@@ -546,10 +510,11 @@ def _fill_missing(data: dict) -> dict:
     if not (missing_patterns or missing_columns or missing_rules or missing_checks or new_defaults):
         return data
     out = dict(data)
-    if new_defaults:  # built-in fields added since these settings were saved: add them once (deleting one later sticks)
-        have = {c.get("key") for c in data.get("custom_fields") or []}
-        out["custom_fields"] = list(data.get("custom_fields") or []) + [
-            dict(f, required=False) for f in DEFAULT_CUSTOM_FIELDS if f["key"] not in have]
+    if new_defaults:  # the built-in field list changed since these settings were saved: bring them in line once
+        kept_ = [] if (data.get("default_fields") or 0) < CLEARED_FIELDS_VERSION else list(data.get("custom_fields") or [])
+        # the old custom fields are removed once (version 2); the client's six default fields are added once (4)
+        have = {c.get("key") for c in kept_}
+        out["custom_fields"] = kept_ + [dict(f, required=False) for f in DEFAULT_CUSTOM_FIELDS if f["key"] not in have]
         out["default_fields"] = DEFAULT_FIELDS_VERSION
     if val is None:
         out["validations"] = _default_validations()
@@ -561,6 +526,12 @@ def _fill_missing(data: dict) -> dict:
     if missing_rules:
         defaults_ = _default_field_rules()
         out["field_rules"] = {**data["field_rules"], **{k: defaults_[k] for k in missing_rules}}
+    if new_defaults and val is not None and (data.get("default_fields") or 0) < CLIENT_FORMULAS_VERSION:
+        v = dict(out.get("validations") or {})
+        have = {f.get("key") for f in v.get("formulas") or []}
+        v["formulas"] = list(v.get("formulas") or []) + [
+            dict(f) for f in FORMULAS if f["key"].startswith("client_") and f["key"] not in have]
+        out["validations"] = v
     return out
 
 

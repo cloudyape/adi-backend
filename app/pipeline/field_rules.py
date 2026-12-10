@@ -68,6 +68,40 @@ F("margin_percent", "Margin By %", "Margin", columns=["margin_percent"], ai="num
 F("payment_terms", "Payment terms", "Other", patterns=["payment_terms_label"], ai="string")
 F("notes", "Comment / Notes", "Other", patterns=["notes_label"])
 
+# ---- the client's Field List (Dec 2026): read from the text after extraction (app/pipeline/pricing.py) ----
+F("client_document_type", "Document type (client)", "Client: document",
+  "Quote, Bill of sale, Sales order, or Other (credit contract, tax-exemption certificate, ID). Other documents are "
+  "excluded from prices.", ai="no")
+F("source_page", "Source file + page", "Client: document", "The file and the pages the quote came from.", ai="no")
+F("dealer_id", "Dealer ID", "Client: dealer & customer",
+  "Kubota dealer entity number, from the dealer list (Dealer Master).", ai="no")
+F("line_type", "Line type", "Client: equipment",
+  "Machine, attachment, extended warranty or fee. Multi-unit lines are split one row per unit.", ai="no")
+F("list_price", "List price per line", "Client: equipment",
+  "Dealer list / MSRP before discount: the list-price column, or a printed \"List price\" under the machine.", ai="no")
+F("discount_funding", "Discount funding source", "Client: discounts & programs",
+  "Dealer, Kubota or Unclear, from the discount's own words. Mixed labels (\"Kubota/Dealer Discount\") are Unclear, "
+  "never guessed. Finance-rate programs are kept out of the price.", ai="no")
+F("program_number", "Program / bulletin number", "Client: discounts & programs",
+  "Kubota program reference printed on the quote: DSB-2026-061 R3 CIR, Target Funds, RFB finance codes.", ai="no")
+F("fee_category", "Fee category", "Client: fees & taxes",
+  "Dealer fee, card processing fee, government fee & tax, insurance or extended warranty; declined items marked.",
+  ai="no")
+F("trade_description", "Trade make / model", "Client: trade-in", "What was traded in, competitor brands included.",
+  ai="no")
+F("payment_type", "Cash vs. finance", "Client: payment", "Which scenario the price reflects.", ai="no")
+F("finance_program_code", "Finance program code", "Client: payment", "Kubota Credit program code, e.g. RFB-2026-C04-R4.",
+  ai="no")
+F("net_selling_price", "Net Selling Price", "Client: calculated",
+  "Machine + purchased attachments − all discounts (dealer, Kubota, unclear). See the formula checks.", ai="no")
+F("out_the_door", "Out-the-door price", "Client: calculated",
+  "Net Selling Price + purchased warranty + all fees and taxes, before trade-in and down payment.", ai="no")
+F("quality_state", "Quality state", "Client: calculated",
+  "Confirmed / Probable / Unresolved / Conflict for each critical field. Only Confirmed feeds reporting.", ai="no")
+F("competitor", "Competitor mentioned", "Client: context", "A competing brand / model noted on the quote.", ai="no")
+F("won_lost", "Won / lost status", "Client: context", "From Kubota's retail records once linked; not on the quote.",
+  ai="no")
+
 # Which ExtractedDocument attribute an AI-read extension field fills
 EXTENSION_ATTR = {"due_date": "due_date", "po_number": "po_number", "shipping": "shipping", "round_off": "round_off",
                   "margin_amount": "margin_amount", "margin_percent": "margin_percent", "payment_terms": "payment_terms"}

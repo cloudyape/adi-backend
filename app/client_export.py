@@ -38,13 +38,21 @@ def _flat(v):
     return str(v)
 
 
+def _pick(data: dict, cf: dict, key: str, old_key: str | None = None):
+    """A built-in field, or for a quote read before Dec 2026 the custom field it used to be."""
+    v = data.get(key)
+    return v if v is not None else cf.get(old_key or key)
+
+
 def _source(doc: Document) -> tuple[str, str | None]:
     name = doc.parent.filename if doc.parent else doc.filename
-    if doc.page_start:
-        pages = f"p. {doc.page_start}" if doc.page_end in (None, doc.page_start) else f"pp. {doc.page_start}-{doc.page_end}"
-    else:
-        pages = None
-    return name, pages
+    start, end = doc.page_start, doc.page_end
+    if not start:  # a single quote: all its pages
+        count = (doc.features or {}).get("page_count")
+        start, end = (1, count) if count else (None, None)
+    if not start:
+        return name, None
+    return name, f"p. {start}" if end in (None, start) else f"pp. {start}-{end}"
 
 
 def quote_sheets(data: dict, *, source: str, pages: str | None, status: str, error: str | None, link: str | None,
@@ -68,7 +76,7 @@ def quote_sheets(data: dict, *, source: str, pages: str | None, status: str, err
     G("Dealer & customer", "Dealer ID", dealer_id)
     G("Dealer & customer", "Customer state", buyer.get("state"))
     G("Dealer & customer", "Customer name", buyer.get("name"))
-    G("Dealer & customer", "Salesperson", cf.get("salesperson"))
+    G("Dealer & customer", "Salesperson", data.get("salesperson") or cf.get("salesperson"))
     G("Equipment", "Models", ", ".join(dict.fromkeys(u["model"] for u in machines if u["model"])) or None)
     G("Equipment", "Machine units", len(machines) or None)
     G("Discounts & programs", "Discounts total", discount_sum or None)
@@ -83,17 +91,20 @@ def quote_sheets(data: dict, *, source: str, pages: str | None, status: str, err
     G("Fees & taxes", "Insurance (not in price)", calc["insurance"])
     G("Fees & taxes", "Extended warranty purchased", calc["warranty"])
     G("Trade-in", "Trade value", data.get("trade_in"))
-    G("Trade-in", "Trade payoff", data.get("trade_payoff") if data.get("trade_payoff") is not None else cf.get("payoff_amount"))
+    G("Trade-in", "Trade payoff", _pick(data, cf, "trade_payoff", "payoff_amount"))
     G("Trade-in", "Trade make / model", data.get("trade_description"))
     G("Payment", "Cash vs. finance", data.get("payment_type"))
     G("Payment", "Finance program code", data.get("finance_program_code"))
     G("Payment", "Down payment", down)
-    G("Payment", "APR %", cf.get("finance_apr"))
-    G("Payment", "Term (months)", cf.get("finance_term_months"))
-    G("Payment", "Monthly payment", cf.get("monthly_payment"))
-    G("Payment", "Amount financed", cf.get("amount_financed"))
+    G("Payment", "APR %", _pick(data, cf, "finance_apr"))
+    G("Payment", "Term (months)", _pick(data, cf, "finance_term_months"))
+    G("Payment", "Monthly payment", _pick(data, cf, "monthly_payment"))
+    G("Payment", "Amount financed", _pick(data, cf, "amount_financed"))
     G("Totals as printed", "Dealer subtotal (printed)", data.get("subtotal"))
     G("Totals as printed", "Dealer total (printed)", data.get("total"))
+    excluded = str(q[("Document", "Document type")] or "").startswith("Other (")  # credit contract, tax cert, ID
+    if excluded:
+        calc.update(nsp=None, nsp_with_dealer_fees=None, otd=None, nsp_basis="not a pricing document: excluded")
     G("Calculated", "Net Selling Price", calc["nsp"])
     G("Calculated", "NSP incl. dealer fees", calc["nsp_with_dealer_fees"])
     G("Calculated", "Out-the-door price", calc["otd"])
@@ -106,7 +117,8 @@ def quote_sheets(data: dict, *, source: str, pages: str | None, status: str, err
     states = pricing.quality(values, status, error, calc)
     for field, state in states.items():
         G("Quality (critical fields)", f"{field} – quality", state)
-    G("Quality (critical fields)", "Trusted (all critical confirmed)", "Yes" if all(s == pricing.CONFIRMED for s in states.values()) else "No")
+    G("Quality (critical fields)", "Trusted (all critical confirmed)",
+      "No (not a pricing document)" if excluded else "Yes" if all(s == pricing.CONFIRMED for s in states.values()) else "No")
     G("Context", "Won / lost status", None)  # from Kubota's retail records, when provided
     G("Context", "Competitor mentioned", data.get("competitor"))
     O = "Other extracted fields"
@@ -140,7 +152,15 @@ def quote_sheets(data: dict, *, source: str, pages: str | None, status: str, err
         for f in tuning.custom_fields("line"):
             row[f["label"]] = _flat(u["custom"].get(f["key"]))
         units.append(row)
-    discounts = [{**common, "Original label": d.get("label"), "Discount amount": d.get("amount"),
+    models = [li.get("model") for li in items if li.get("model")]
+
+    def applies_to(label: str | None) -> str:
+        norm = (label or "").upper().replace("-", "").replace(" ", "")
+        hit = next((m for m in models if m.upper().replace("-", "").replace(" ", "")[:5] in norm), None)
+        return f"Line: {hit}" if hit else "Quote"
+
+    discounts = [{**common, "Original label": d.get("label"), "Applies to": applies_to(d.get("label")),
+                  "Discount amount": d.get("amount"),
                   "Funding source": d.get("funding"), "Discount type": d.get("type"),
                   "Program / bulletin number": d.get("program"),
                   "In Net Selling Price": ("Already in the selling price" if d.get("netted") else "Subtracted")

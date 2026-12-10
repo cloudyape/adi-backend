@@ -48,8 +48,7 @@ def test_default_patterns_are_the_original_regexes(key):
 
 # the code's prompt plus the built-in label words (Down payment)
 CORE = SYSTEM + ('\n- Down payment: on these documents it may be labelled "Down Payment", "Cash Down", "Deposit", '
-                 '"Customer Cash", "Amount Down".')
-# the built-in prompt, then one line per built-in extra field (salesperson, payoff, finance terms ...)
+                 '"Customer Cash", "Amount Down".')# the built-in prompt, then one line per built-in extra field (salesperson, payoff, finance terms ...)
 FULL = CORE + "".join("\n" + tuning.custom_field_prompt(c) for c in tuning.DEFAULT_CUSTOM_FIELDS)
 
 
@@ -186,28 +185,37 @@ def test_pages_of_one_quote_are_not_several_documents():
     assert not _same_quote_on_every_page("128625", ctx)
 
 
-def test_built_in_extra_fields_are_read_by_label():
-    from app.pipeline import custom
-    from app.schemas import ExtractedDocument, LineItem
+def test_salesperson_payoff_and_finance_are_built_in_fields_read_by_label():
+    from types import SimpleNamespace
+
+    from app.pipeline import pricing
 
     text = ("Salesperson: Jane Rivera      Quote #: 1042\nCustomer #: AC-1182\nTotal Cash Price $84,250.00\n"
             "Document Fee and Set Up Fee: $499.00\nPayoff Amount: $ 1 2,300.00\nAmount Financed 71,950.00\n"
-            "EST. MONTHLY\nPAYMENT\n$0.00 1.99% 60 $7,226.98 $876.51\nTerm (months): 60\n"
-            "Total Amount Due: 04/30/2026 $72,449.00\nYear: 2026   Hours: 12\nCondition: NEW\n")
-    d = ExtractedDocument(line_items=[LineItem()])
-    with tuning.use(tuning.defaults()):
-        custom.fill(d, text)
-    assert d.custom_fields == {"salesperson": "Jane Rivera", "customer_number": "AC-1182", "total_cash_price": 84250.0,
-                               "doc_fee": 499.0, "payoff_amount": 12300.0, "amount_due": 72449.0,
-                               "amount_financed": 71950.0, "finance_term_months": 60.0}
-    assert d.line_items[0].custom_fields == {"year": 2026.0, "condition": "New", "hours": 12.0}
+            "EST. MONTHLY\nPAYMENT\n$0.00 1.99% 60 $7,226.98 $876.51\nTerm (months): 60\n")
+    doc = SimpleNamespace(salesperson=None, trade_payoff=None, amount_financed=None, finance_apr=None,
+                          finance_term_months=None, monthly_payment=None)
+    pricing._label_fields(doc, text)
+    assert (doc.salesperson, doc.trade_payoff, doc.amount_financed, doc.finance_term_months) == (
+        "Jane Rivera", 12300.0, 71950.0, 60.0)
 
 
-def test_existing_settings_gain_the_built_in_fields_once():
+CLIENT_DEFAULTS = ["salesperson", "payoff_amount", "amount_financed", "finance_apr", "finance_term_months",
+                   "monthly_payment"]
+
+
+def test_the_default_fields_are_salesperson_trade_payoff_and_finance():
+    assert [f["key"] for f in tuning.DEFAULT_CUSTOM_FIELDS] == CLIENT_DEFAULTS
+    assert [f["key"] for f in tuning.defaults()["custom_fields"]] == CLIENT_DEFAULTS
+
+
+def test_old_settings_lose_the_old_fields_and_gain_the_client_defaults_once():
     data = tuning.defaults()
-    data["custom_fields"], data["default_fields"] = [{"key": "po_ref", "label": "PO ref", "type": "text", "level": "quote"}], 0
+    data["custom_fields"], data["default_fields"] = [{"key": "hours", "label": "Hours", "type": "number", "level": "line"}], 1
     up = tuning.upgrade(data)
-    keys = [c["key"] for c in up["custom_fields"]]
-    assert keys[0] == "po_ref" and "salesperson" in keys and up["default_fields"] == tuning.DEFAULT_FIELDS_VERSION
-    up["custom_fields"] = [c for c in up["custom_fields"] if c["key"] != "salesperson"]  # someone deleted it
+    assert [c["key"] for c in up["custom_fields"]] == CLIENT_DEFAULTS and up["default_fields"] == tuning.DEFAULT_FIELDS_VERSION
+    recent = tuning.defaults()  # saved after the clean-up, with a field someone added: kept, defaults added
+    recent["custom_fields"], recent["default_fields"] = [{"key": "po_ref", "label": "PO ref", "type": "text", "level": "quote"}], 3
+    assert [c["key"] for c in tuning.upgrade(recent)["custom_fields"]] == ["po_ref"] + CLIENT_DEFAULTS
+    up["custom_fields"] = [c for c in up["custom_fields"] if c["key"] != "salesperson"]  # someone deleted it: stays deleted
     assert "salesperson" not in [c["key"] for c in tuning.upgrade(tuning.clean(up))["custom_fields"]]

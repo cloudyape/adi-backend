@@ -124,3 +124,82 @@ def test_misread_lines_fall_back_to_the_printed_figure():
             "total": 46320.91, "tax_total": 3921.91, "other_charges": 3921.91}
     c = pricing.calculate(data, is_machine)
     assert c["nsp"] == 42399.0 and c["nsp_basis"].startswith("printed subtotal")
+
+
+def test_list_price_label_fills_the_machines_list_price():
+    from app.schemas import ExtractedDocument, LineItem
+
+    doc = ExtractedDocument(line_items=[LineItem(model="SSV75HFRC", base_price=57646.0)])
+    pricing.enrich(doc, "KUBOTA SSV75HFRC 57,646.00\nLIST PRICE: $69,722\nSALE PRICE: $57,646\nDISCOUNT: $12,076\n")
+    assert doc.line_items[0].msrp == 69722.0
+
+
+def test_non_pricing_documents_are_excluded_from_prices():
+    from app.client_export import quote_sheets
+
+    data = {"client_document_type": "Other (credit contract)", "subtotal": 50000.0, "total": 50000.0}
+    q = quote_sheets(data, source="x.pdf", pages=None, status="extracted", error=None, link=None)["quote"]
+    assert q[("Calculated", "Net Selling Price")] is None
+    assert q[("Quality (critical fields)", "Trusted (all critical confirmed)")] == "No (not a pricing document)"
+
+
+def test_kubota_quote_tool_purchase_options_table():
+    from app.schemas import ExtractedDocument, LineItem
+
+    text = ("Quote Number: 123456\nBlending may give a higher blended APR. Stand Alone implements excluded.\n"
+            "Purchase Options\nPurchase Type Sub-Total ** Incentives Total After Est. Taxes Equipment Down Est. KTAC "
+            "Amount Amount Est. Monthly\nIncentives Total Payment Insurance Financed at Financed at Payment *\nRate 0%\n"
+            "Finance $50,000.00 $1,000.00 $49,000.00 $3,307.50 / $52,307.50 $2,000.00 $410.00 $50,717.50 $.00 $888.81\n"
+            "Term: 60 Months 6.75%\nEst. APR: 2.99%\nMin Down: 0%\n")
+    doc = ExtractedDocument(line_items=[LineItem(model="SVL75-3", base_price=50000.0)], subtotal=50000.0)
+    pricing.enrich(doc, text)
+    assert (doc.finance_apr, doc.finance_term_months, doc.payment_type) == (2.99, 60.0, "Finance")
+    assert (doc.tax_total, doc.down_payment, doc.amount_financed, doc.monthly_payment) == (3307.5, 2000.0, 50717.5, 888.81)
+    assert any(d["funding"] == "Kubota" and d["amount"] == 1000.0 for d in doc.discounts)
+    cats = {f["category"]: f["amount"] for f in doc.fees}
+    assert cats["Insurance"] == 410.0 and cats["Government fee & tax"] == 3307.5
+
+
+def test_client_formulas_are_checks_and_reconcile():
+    from app import tuning
+    from app.pipeline import formulas
+    from app.schemas import ExtractedDocument, LineItem, OptionItem
+
+    keys = {f["key"]: f for f in tuning.defaults()["validations"]["formulas"]}
+    assert {"client_net_selling_price", "client_out_the_door", "client_discount_split", "client_printed_total"} <= set(keys)
+    assert keys["client_printed_total"]["enabled"] is False
+    doc = ExtractedDocument(line_items=[LineItem(model="SVL97-3HFCC", quantity=1, base_price=80000.0,
+                                                 options=[OptionItem(name="bucket", price=2000.0)])],
+                            discount_total=6500.0, tax_total=5000.0, total=82500.0,
+                            discounts=[{"label": "Dealer", "amount": 3000.0, "funding": "Dealer", "nsp": "Subtract"},
+                                       {"label": "Target Funds", "amount": 3500.0, "funding": "Kubota", "nsp": "Subtract"}],
+                            fees=[{"label": "Sales tax", "amount": 5000.0, "category": "Government fee & tax", "otd": "Include"}])
+    vals = formulas.values(doc)
+    assert (vals["equipment"], vals["net_selling_price"], vals["out_the_door"]) == (82000.0, 75500.0, 80500.0)
+    for key in ("client_net_selling_price", "client_out_the_door", "client_discount_split"):
+        ran, ok, msg = formulas.evaluate_any(formulas.parse_any(keys[key]["formula"]), vals, 1.0)
+        assert ran and ok, (key, msg)
+    ran, ok, msg = formulas.evaluate_any(formulas.parse_any(keys["client_printed_total"]["formula"]), vals, 1.0)
+    assert ran and not ok and "out the door" in msg  # printed 82,500 vs out-the-door 80,500: flagged when switched on
+
+
+def test_existing_settings_gain_the_client_formulas_once():
+    from app import tuning
+
+    data = tuning.defaults()
+    data["validations"]["formulas"] = [f for f in data["validations"]["formulas"] if not f["key"].startswith("client_")]
+    data["default_fields"] = 2
+    up = tuning.upgrade(data)
+    assert sum(f["key"].startswith("client_") for f in up["validations"]["formulas"]) == 4
+    up["validations"]["formulas"] = [f for f in up["validations"]["formulas"] if f["key"] != "client_discount_split"]
+    again = tuning.upgrade(tuning.clean(up))  # a formula someone deleted stays deleted
+    assert "client_discount_split" not in {f["key"] for f in again["validations"]["formulas"]}
+
+
+def test_default_field_values_feed_the_client_columns():
+    from app.schemas import ExtractedDocument
+
+    doc = ExtractedDocument(custom_fields={"salesperson": "Pat Lee", "payoff_amount": 12000.0, "finance_apr": 0.0,
+                                           "finance_term_months": 48.0})
+    pricing.enrich(doc, "")
+    assert (doc.salesperson, doc.trade_payoff, doc.finance_apr, doc.finance_term_months) == ("Pat Lee", 12000.0, 0.0, 48.0)

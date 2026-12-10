@@ -71,10 +71,12 @@ def test_compare_shows_check_changes():
     a = tuning.defaults()
     b = tuning.clean(tuning.defaults())
     b["validations"]["checks"]["very_old"]["enabled"] = False
-    b["validations"]["formulas"][0]["severity"] = "warning"
+    first = b["validations"]["formulas"][0]
+    new = "critical" if first["severity"] != "critical" else "error"
+    first["severity"] = new
     changes = {c["key"]: c for c in settings_store.diff(a, b)}
     assert changes["very_old"]["before"] == "on, warning" and changes["very_old"]["after"] == "off, warning"
-    assert changes["formulas"]["added"][0].endswith("(on, warning)")
+    assert changes["formulas"]["added"][0].endswith(f"(on, {new})")
 
 
 def test_defaults_behave_as_before():
