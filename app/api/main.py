@@ -119,7 +119,24 @@ def doc_detail(d: Document) -> dict:
         "parent": {"id": d.parent.id, "filename": d.parent.filename} if d.parent else None,
         "children": [doc_summary(c, None, prog.get(c.id)) for c in d.children],
         "packet": packet_summary(d) if d.children else None,
+        "client": _client_view(d),
     }
+
+
+def _client_view(d: Document) -> dict | None:
+    """The client's Field List view (groups, quality, discounts, fees, checks); never breaks the page."""
+    from sqlalchemy.orm import object_session
+
+    from app.client_export import client_view
+
+    try:
+        session = object_session(d)
+        name = ((d.record.data or {}).get("vendor") or {}).get("name") if d.record else None
+        dealer = session.scalar(select(Dealer).where(Dealer.name == name)) if session and name else None
+        return client_view(d, dealer.number if dealer else None)
+    except Exception:  # noqa: BLE001
+        log.exception("client view failed for document %s", d.id)
+        return None
 
 
 def _load_for(session: Session, doc_id: int, user: User) -> Document:

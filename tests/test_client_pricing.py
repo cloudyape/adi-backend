@@ -154,7 +154,8 @@ def test_kubota_quote_tool_purchase_options_table():
     doc = ExtractedDocument(line_items=[LineItem(model="SVL75-3", base_price=50000.0)], subtotal=50000.0)
     pricing.enrich(doc, text)
     assert (doc.finance_apr, doc.finance_term_months, doc.payment_type) == (2.99, 60.0, "Finance")
-    assert (doc.tax_total, doc.down_payment, doc.amount_financed, doc.monthly_payment) == (3307.5, 2000.0, 50717.5, 888.81)
+    assert doc.tax_total is None  # the existing fields and checks are left as they were
+    assert (doc.down_payment, doc.amount_financed, doc.monthly_payment) == (2000.0, 50717.5, 888.81)
     assert any(d["funding"] == "Kubota" and d["amount"] == 1000.0 for d in doc.discounts)
     cats = {f["category"]: f["amount"] for f in doc.fees}
     assert cats["Insurance"] == 410.0 and cats["Government fee & tax"] == 3307.5
@@ -203,3 +204,40 @@ def test_default_field_values_feed_the_client_columns():
                                            "finance_term_months": 48.0})
     pricing.enrich(doc, "")
     assert (doc.salesperson, doc.trade_payoff, doc.finance_apr, doc.finance_term_months) == ("Pat Lee", 12000.0, 0.0, 48.0)
+
+
+def test_client_checks_are_reported_apart_and_never_block_acceptance():
+    from app.pipeline.validation import validate
+    from app.schemas import ExtractedDocument, LineItem
+
+    base = dict(document_type="quotation", document_number="Q1", document_date="2026-06-01", currency="USD",
+                vendor={"name": "Crystal Tractor & Equipment"}, buyer={"name": "Pat Lee"},
+                line_items=[LineItem(model="SVL97-3HFCC", quantity=1, base_price=80000.0, amount=80000.0)],
+                subtotal=80000.0, total=80000.0, client_document_type="Quote", payment_type="Cash", fees=[],
+                discounts=[{"label": "Kubota/Creel Tractor Discount", "amount": 1000.0, "funding": "Unclear", "nsp": "Subtract"}])
+    with_issue = validate(ExtractedDocument(**base))
+    codes = {(i.code, i.severity) for i in with_issue.client_issues}
+    assert ("missing", "error") in codes and ("unclear_funding", "error") in codes  # no state, unclear funding
+    assert all(i.code not in ("unclear_funding",) for i in with_issue.issues)  # not part of the extraction checks
+    clean = validate(ExtractedDocument(**{**base, "discounts": []}))
+    assert clean.passed == with_issue.passed  # acceptance is the same either way
+
+
+def test_document_page_gets_the_client_view(client=None):
+    from fastapi.testclient import TestClient
+
+    from app.api.main import app
+    from tests.samples import dealer_quote_pdf
+
+    with TestClient(app) as c:
+        doc_id = c.post("/api/documents/upload", files={"files": ("client_view.pdf", dealer_quote_pdf() + b"\n%cv",
+                                                                 "application/pdf")}).json()["documents"][0]["id"]
+        from app.db import session_scope
+        from app.service import process_document
+
+        with session_scope() as s:
+            process_document(s, doc_id)
+        view = c.get(f"/api/documents/{doc_id}").json()["client"]
+    assert [g["group"] for g in view["groups"]][:3] == ["Document", "Dealer & customer", "Equipment"]
+    assert set(view["quality"]) >= {"Document type", "Customer state", "Net Selling Price", "Out-the-door price"}
+    assert isinstance(view["issues"], list) and "discounts" in view and "fees" in view

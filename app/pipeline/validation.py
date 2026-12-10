@@ -33,6 +33,9 @@ class ValidationReport:
     passed: bool
     issues: list[Issue] = field(default_factory=list)
     checks_run: int = 0
+    # The client's Field List checks: shown with the document and behind its quality states, but they don't change
+    # whether the extraction is accepted (their review queue is the Unresolved / Conflict states)
+    client_issues: list[Issue] = field(default_factory=list)
 
     @property
     def critical(self) -> list[Issue]:
@@ -42,7 +45,8 @@ class ValidationReport:
         return [f"[{i.severity}] {i.field}: {i.message}" for i in self.issues]
 
     def to_dict(self) -> dict:
-        return {"score": self.score, "passed": self.passed, "checks_run": self.checks_run, "issues": [asdict(i) for i in self.issues]}
+        return {"score": self.score, "passed": self.passed, "checks_run": self.checks_run, "issues": [asdict(i) for i in self.issues],
+                "client_issues": [asdict(i) for i in self.client_issues]}
 
 
 TOTALS_LABEL = tuning.pattern(
@@ -76,6 +80,29 @@ C("base_plus_options", "Machine: base price + options = unit price", "Quote line
 C("margin_range", "Margin % is between 0 and 100", "Margin", "error")
 C("margin_negative", "Margin amount isn't negative", "Margin", "error")
 C("margin_mismatch", "Margin amount matches margin %", "Margin", "warning")
+
+# The client's Field List (Dec 2026). These checks set the quality state of the client's fields (Excel and document
+# page): an error or critical problem makes the field Unresolved / Conflict, so the quote isn't Trusted and goes to
+# the client's review queue; a warning is shown only. They never change whether the extraction itself is accepted.
+CF = "Client field list: Critical"
+CI = "Client field list: Important"
+C("client_pricing_document", "It's a pricing document (not a credit contract, tax certificate or ID)", CF, "error",
+  "Non-pricing documents in a quote packet are excluded from the prices.")
+C("client_customer_state", "Customer state is present", CF, "error", "Drives region and tax.")
+C("client_model", "A Kubota model is present", CF, "error", "Matched to the Product Master / Pricebook.")
+C("client_quantity", "Each machine line has a quantity", CF, "error", "Multi-unit lines are split per unit.")
+C("client_selling_price", "Each machine line has a selling price", CF, "error",
+  "The price for the line after any line discount shown.")
+C("client_discount_funding", "Every discount has a funding source (Dealer or Kubota, not Unclear)", CF, "error",
+  "A discount only counts when the amount and the funding source are both right. Mixed labels go to review.")
+C("client_net_selling_price", "Net Selling Price can be calculated", CF, "error",
+  "Machine + attachments - all discounts; needs priced lines or a printed subtotal.")
+C("client_customer_name", "Customer name is present", CI, "warning")
+C("client_list_price", "Machine lines have a list price", CI, "warning", "Dealer list / MSRP before discount.")
+C("client_serial", "Machine lines have a serial number", CI, "warning", "A possible key for matching to retail data.")
+C("client_fee_category", "Every fee has a category", CI, "warning",
+  "Fees printed only as one total can't be split into dealer, card, government or insurance.")
+C("client_payment_type", "Cash or finance is known", CI, "warning", "Which scenario the price reflects.")
 
 F = tuning.register_formula
 F("lines_vs_subtotal", "Quote lines add up to the subtotal",
@@ -194,6 +221,16 @@ def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
         if ran:
             check(ok, parsed[0].left[0].names[0], f["key"], f"{f['label']}: {msg}" if msg else "", None, f["severity"])
 
+    # ---- the client's Field List (Critical / Important fields): reported apart, never block acceptance ----
+    client_issues: list[Issue] = []
+
+    def client_check(ok: bool, fld: str, code: str, msg: str, key: str) -> None:
+        on, sev = tuning.check_setting(key)
+        if on and not ok:
+            client_issues.append(Issue(fld, code, msg, sev))
+
+    _client_checks(doc, client_check)
+
     # ---- dealer quote: base price + options, margin ----
     for i, li in enumerate(doc.line_items):
         if li.base_price is not None and li.unit_price is not None and li.options and all(o.price is not None for o in li.options):
@@ -227,4 +264,46 @@ def validate(doc: ExtractedDocument, engine_confidence: float = 0.5,
     score = round(0.8 * validation_score + 0.2 * engine_confidence, 3)
     # Auto-accept only clean results: any critical or error issue means escalate (or human review).
     passed = not any(i.severity in ("critical", "error") for i in issues) and score >= tuning.number("accept_confidence")
-    return ValidationReport(score=score, passed=passed, issues=issues, checks_run=checks)
+    return ValidationReport(score=score, passed=passed, issues=issues, checks_run=checks, client_issues=client_issues)
+
+
+def _client_checks(doc: ExtractedDocument, check) -> None:
+    """The client's Critical and Important fields (Field List, Dec 2026). Only for a sales document: a page that
+    isn't one already fails `not_financial`."""
+    from app.pipeline import pricing
+    from app.pipeline.kubota import is_machine
+
+    if doc.document_type not in FINANCIAL_TYPES:
+        return
+    kind = doc.client_document_type or ""
+    check(not kind.startswith("Other ("), "client_document_type", "client_pricing_document",
+          f"not a pricing document: {kind}", "client_pricing_document")
+    if kind.startswith("Other ("):
+        return
+    machines = [li for li in doc.line_items if is_machine(li.model)]
+    check(bool(doc.buyer.state), "buyer.state", "missing", "customer state missing", "client_customer_state")
+    check(bool(machines), "line_items", "missing", "no Kubota model found", "client_model")
+    for i, li in enumerate(doc.line_items):
+        if li not in machines:
+            continue
+        where = f"line_items[{i}]"
+        check(li.quantity is not None, f"{where}.quantity", "missing", f"{li.model}: quantity missing", "client_quantity")
+        check(any(v is not None for v in (li.base_price, li.unit_price, li.amount)), f"{where}.base_price", "missing",
+              f"{li.model}: selling price missing", "client_selling_price")
+        check(li.msrp is not None, f"{where}.msrp", "missing", f"{li.model}: list price missing", "client_list_price")
+        check(bool(li.serial_number), f"{where}.serial_number", "missing", f"{li.model}: serial number missing",
+              "client_serial")
+    if doc.discounts is not None:
+        unclear = [d for d in doc.discounts if d.get("funding") == "Unclear"]
+        check(not unclear, "discounts", "unclear_funding",
+              "funding unclear: " + "; ".join(f"{d.get('label')} {d.get('amount') or 0:,.2f}" for d in unclear[:3]),
+              "client_discount_funding")
+    if doc.fees is not None:
+        lump = [f for f in doc.fees if "not itemised" in (f.get("label") or "")]
+        check(not lump, "fees", "fee_category", "fees printed as one total: category unknown", "client_fee_category")
+    calc = pricing.calculate(doc.model_dump(mode="json"), is_machine)
+    check(calc["nsp"] is not None, "net_selling_price", "missing", "Net Selling Price can't be calculated",
+          "client_net_selling_price")
+    check(bool(doc.buyer.name), "buyer.name", "missing", "customer name missing", "client_customer_name")
+    check(doc.payment_type is not None or doc.discounts is None, "payment_type", "missing", "cash or finance not known",
+          "client_payment_type")

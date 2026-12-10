@@ -55,10 +55,24 @@ def _source(doc: Document) -> tuple[str, str | None]:
     return name, f"p. {start}" if end in (None, start) else f"pp. {start}-{end}"
 
 
+def client_issues(data: dict) -> list[dict]:
+    """The client's Field List checks on a quote's current data (a reviewer's corrections included)."""
+    from dataclasses import asdict
+
+    from app.pipeline.validation import validate
+    from app.schemas import ExtractedDocument
+
+    try:
+        return [asdict(i) for i in validate(ExtractedDocument.model_validate(data)).client_issues]
+    except Exception:  # noqa: BLE001 - an old record that no longer fits the schema: no client checks
+        return []
+
+
 def quote_sheets(data: dict, *, source: str, pages: str | None, status: str, error: str | None, link: str | None,
-                 dealer_id: str | None = None, doc_id=None) -> dict[str, list[dict] | dict]:
+                 dealer_id: str | None = None, doc_id=None, issues: list[dict] | None = None) -> dict[str, list[dict] | dict]:
     """One quote's rows for every sheet: {"quote": {...}, "units": [...], "discounts": [...], "fees": [...]}."""
     calc = pricing.calculate(data, is_machine)
+    issues = client_issues(data) if issues is None and data else (issues or [])
     vendor, buyer = data.get("vendor") or {}, data.get("buyer") or {}
     cf = data.get("custom_fields") or {}
     items = data.get("line_items") or []
@@ -114,7 +128,7 @@ def quote_sheets(data: dict, *, source: str, pages: str | None, status: str, err
               "Model": q[("Equipment", "Models")], "Quantity": len(machines) or None,
               "Selling price": machines[0]["selling_price"] if machines else None, "Discounts": discount_sum,
               "Trade value": data.get("trade_in"), "Net Selling Price": calc["nsp"], "Out-the-door price": calc["otd"]}
-    states = pricing.quality(values, status, error, calc)
+    states = pricing.quality(values, status, error, calc, issues)
     for field, state in states.items():
         G("Quality (critical fields)", f"{field} – quality", state)
     G("Quality (critical fields)", "Trusted (all critical confirmed)",
@@ -137,6 +151,7 @@ def quote_sheets(data: dict, *, source: str, pages: str | None, status: str, err
             G(O, f["label"], _flat(cf.get(f["key"])))
     G("Review", "Status", status)
     G("Review", "Review note", (error or "")[:500] or None)
+    G("Review", "Client field checks", "; ".join(f"[{i['severity']}] {i['message']}" for i in issues)[:500] or None)
     G("Review", "Link", link)
     G("Review", "Document ID", doc_id)
 
@@ -170,7 +185,33 @@ def quote_sheets(data: dict, *, source: str, pages: str | None, status: str, err
     fees = [{**common, "Original label": f.get("label"), "Amount": f.get("amount"), "Fee category": f.get("category"),
              "Offered but declined": "Yes" if f.get("declined") else None, "In Net Selling Price": "No",
              "In out-the-door price": "Yes" if f.get("otd") == "Include" else "No"} for f in calc["fees"]]
-    return {"quote": q, "units": units, "discounts": discounts, "fees": fees}
+    return {"quote": q, "units": units, "discounts": discounts, "fees": fees, "issues": issues, "quality": states}
+
+
+def client_view(doc: Document, dealer_id: str | None = None) -> dict | None:
+    """The client's view of one quote for the document page: field groups, quality states, discounts, fees, units
+    and the client's checks, with the settings in use."""
+    from sqlalchemy.orm import object_session
+
+    from app import settings_store
+
+    if not doc.record:
+        return None
+    session = object_session(doc)
+    data, _v = settings_store.active_data(session) if session else (None, None)
+    with tuning.use(data):
+        source, pages = _source(doc)
+        out = quote_sheets(doc.record.data or {}, source=source, pages=pages, status=str(doc.status), error=doc.error,
+                           link=None, dealer_id=dealer_id, doc_id=doc.id)
+    groups: list[dict] = []
+    for (group, label), value in out["quote"].items():
+        if group in ("Review", "Quality (critical fields)", "Other extracted fields"):
+            continue
+        if not groups or groups[-1]["group"] != group:
+            groups.append({"group": group, "fields": []})
+        groups[-1]["fields"].append({"label": label, "value": _flat(value)})
+    return {"groups": groups, "quality": out["quality"], "issues": out["issues"],
+            "discounts": out["discounts"], "fees": out["fees"], "units": out["units"]}
 
 
 FIELD_GUIDE = [  # (group, field, level, priority, where)
@@ -334,6 +375,14 @@ def all_data(session: Session, base_url: str, statuses: list[str] | None = None,
     docs = session.scalars(query.options(selectinload(Document.record), selectinload(Document.parent))
                            .order_by(Document.id)).all()
     dealers = {d.name: d.number for d in session.scalars(select(Dealer))}
+    from app import settings_store
+
+    settings, _v = settings_store.active_data(session)
+    with tuning.use(settings):  # the client's checks with their settings (on / off, severity)
+        return _all_data(docs, dealers, base_url)
+
+
+def _all_data(docs, dealers: dict, base_url: str) -> bytes:
     quotes, units, discounts, fees = [], [], [], []
     for d in docs:
         if d.status in (DocStatus.RECEIVED, DocStatus.PROCESSING) and d.record is None:

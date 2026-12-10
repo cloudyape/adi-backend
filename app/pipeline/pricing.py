@@ -334,8 +334,7 @@ def _quote_tool_purchase_options(doc, text: str) -> None:
             continue
         sub, incentives, _after, tax, _equip, down, insurance, at_rate, at_zero, monthly = vals[:10]
         doc.payment_type = doc.payment_type or ("Finance" if m.group(1).lower() == "finance" else m.group(1).capitalize())
-        if doc.tax_total is None and tax:
-            doc.tax_total = tax
+        # the estimated tax stays in the client's fees (out-the-door), never in tax_total: the printed total excludes it
         if doc.down_payment is None and down:
             doc.down_payment = down
         if getattr(doc, "amount_financed", None) is None and (at_rate or at_zero):
@@ -500,15 +499,37 @@ CRITICAL = {  # field -> the validation keys whose problems put it in conflict
 }
 
 
-def quality(values: dict, status: str, error: str | None, calc: dict) -> dict[str, str]:
+# which client check (by the field its problem names) sets the quality state of which critical field
+ISSUE_FIELD = [("client_document_type", "Document type"), ("buyer.state", "Customer state"), ("line_items[", None),
+               ("line_items", "Model"), ("discounts", "Discounts"), ("net_selling_price", "Net Selling Price")]
+
+
+def _issue_target(field_name: str) -> str | None:
+    if field_name.startswith("line_items["):
+        return {"quantity": "Quantity", "base_price": "Selling price"}.get(field_name.rsplit(".", 1)[-1])
+    return next((t for prefix, t in ISSUE_FIELD if t and field_name.startswith(prefix)), None)
+
+
+def quality(values: dict, status: str, error: str | None, calc: dict, client_issues: list | None = None) -> dict[str, str]:
     """Confirmed / Probable / Unresolved / Conflict for each critical field. A reviewer's approval confirms; a
     validation problem naming the field is a conflict; a missing value or an unclear funding source is unresolved;
     otherwise an auto-accepted quote is confirmed and one waiting for review is probable."""
     out = {}
     approved = status in ("approved",)
     issues = (error or "").lower()
+    blocking = {}  # the client's checks set to error / critical in Settings
+    for i in client_issues or []:
+        sev = i["severity"] if isinstance(i, dict) else i.severity
+        if sev in ("error", "critical"):
+            fld, code = (i["field"], i["code"]) if isinstance(i, dict) else (i.field, i.code)
+            target = _issue_target(fld)
+            if target:
+                blocking[target] = UNRESOLVED if code == "missing" or code == "unclear_funding" else CONFLICT
     for field, keys in CRITICAL.items():
         v = values.get(field)
+        if field in blocking and not approved:
+            out[field] = blocking[field]
+            continue
         if field == "Discounts":
             if not calc["discounts"]:
                 out[field] = CONFIRMED if approved or status == "extracted" else PROBABLE
