@@ -235,3 +235,5 @@ def to_xlsx(table: list[dict], lines: list[dict] | None = None) -> bytes:
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+

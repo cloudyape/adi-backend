@@ -25,7 +25,7 @@ from app.pipeline import dealers as dealer_registry
 from app.pipeline.address import customer_address, customer_state, has_options_section
 from app.pipeline.parties import fill_identifiers, fix_bill_to
 from app.pipeline.engines.us_quote import is_us
-from app.pipeline import custom
+from app.pipeline import custom, pricing
 from app.pipeline.derive import derive
 from app.pipeline.preprocess import DocumentContext
 from app.pipeline.validation import Issue, ValidationReport, validate
@@ -54,6 +54,10 @@ def finish(doc, ctx: DocumentContext) -> list[str]:
         doc.buyer.state = customer_state(text, doc.buyer.name)
     warnings.extend(derive(doc))
     custom.fill(doc, text, dayfirst=not is_us(ctx.text))
+    try:
+        pricing.enrich(doc, text)
+    except Exception as exc:  # noqa: BLE001 - the client's pricing fields never fail an extraction
+        warnings.append(f"pricing fields not filled: {exc}")
     return warnings
 
 

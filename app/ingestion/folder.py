@@ -66,7 +66,9 @@ def _sidecar(p: Path) -> dict:
 def _email_for(session: Session, p: Path, meta: dict) -> Email | None:
     if not meta:
         return None
-    key = f"folder:{p.name}"[:512]
+    # the Outlook message id (from the flow) ties every attachment of one email to one Email, and one reply
+    mid = meta.get("messageId") or meta.get("message_id") or meta.get("id")
+    key = (f"outlook:{mid}" if mid else f"folder:{p.name}")[:512]
     email = session.scalar(select(Email).where(Email.graph_message_id == key))
     if email:
         return email

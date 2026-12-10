@@ -148,3 +148,23 @@ def test_admin_approves_a_corrected_worker_quote_even_if_the_page_sends_its_form
 
 def test_old_dealer_role_name_still_signs_in_as_worker(client):
     assert client.get("/api/me", headers={"X-Dev-Role": "dealer"}).json()["role"] == "worker"
+
+
+def test_worker_downloads_the_excel_with_only_their_own_quotes(client):
+    import io
+
+    import openpyxl
+
+    _upload(client, WORKER_A, "xl-a")
+    _upload(client, WORKER_B, "xl-b")
+
+    def files(headers):
+        r = client.get("/api/export/all-data.xlsx", headers=headers)
+        assert r.status_code == 200
+        ws = openpyxl.load_workbook(io.BytesIO(r.content))["Quotes"]
+        col = [c.value for c in ws[2]].index("Source file")
+        return {row[col] for row in ws.iter_rows(min_row=3, values_only=True)}
+
+    assert "xl-a.pdf" in files(WORKER_A) and "xl-b.pdf" not in files(WORKER_A)
+    assert {"xl-a.pdf", "xl-b.pdf"} <= files(ADMIN)
+    assert client.get("/api/export/quotes.xlsx", headers=WORKER_A).status_code == 403  # the KTC sheet stays admin-only

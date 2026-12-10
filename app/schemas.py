@@ -109,3 +109,13 @@ class ExtractedDocument(BaseModel):
     notes: str | None = Field(None, description="Comment / Notes: remarks, conditions, special terms")
     margin_source: str | None = Field(None, description="Where the margin came from, e.g. the price file used")
     custom_fields: dict[str, Any] = Field(default_factory=dict, description="Values of custom fields (settings page)")
+    # The client's pricing view (app/pipeline/pricing.py): filled from the document text after extraction
+    client_document_type: str | None = Field(None, description="Quote, Bill of sale, Sales order or Other (...)")
+    discounts: list[dict] | None = Field(None, description="Each discount: {label, amount, funding, type, program, nsp}")
+    fees: list[dict] | None = Field(None, description="Each fee or tax: {label, amount, category, declined, nsp, otd}")
+    trade_payoff: float | None = Field(None, description="Lien payoff on the trade, separate from the trade value")
+    trade_description: str | None = Field(None, description="Trade-in make / model as printed")
+    payment_type: str | None = Field(None, description="Cash or Finance: which scenario the price reflects")
+    finance_program_code: str | None = Field(None, description="Kubota Credit program code, e.g. RFB-2026-C04-R4")
+    program_numbers: list[str] = Field(default_factory=list, description="Kubota program / bulletin numbers printed")
+    competitor: str | None = Field(None, description="Competing brand / model mentioned on the quote")

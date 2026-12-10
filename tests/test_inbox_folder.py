@@ -74,7 +74,7 @@ def test_fetch_button_reads_the_inbox_folder(client, tmp_path, monkeypatch):
     r = client.post("/api/ingest/run")
     assert r.status_code == 200, r.text
     body = r.json()
-    assert body["sources"] == ["sharepoint"] and body["documents"] == 1
+    assert body["sources"] == ["sharepoint"] and body["documents"] == 1 and "in_progress" in body
     assert client.get("/api/config").json()["inbox_configured"] is True
 
 
@@ -108,3 +108,43 @@ def test_a_failing_graph_does_not_block_the_inbox_folder(client, tmp_path, monke
     assert body["sources"] == ["sharepoint"] and body["documents"] == 1 and "404" in body["graph_error"]
     with SessionLocal() as s:
         assert s.get(Document, body["document_ids"][0]).status != "received"
+
+
+def test_an_emailed_quote_gets_a_reply_file_with_values_and_a_link(client, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "inbox_dir", str(tmp_path))
+    monkeypatch.setattr(get_settings(), "inbox_settle_seconds", 0)
+    monkeypatch.setattr(get_settings(), "public_url", "http://quotes.example:8080/")
+    meta = {"from": "rep@kubota.example", "subject": "DQP Quote SVL75", "messageId": "AAMkAD-1"}
+    for n in (1, 2):  # two attachments of one email: one reply, sent when both are read
+        f = tmp_path / f"q{n}.pdf"
+        f.write_bytes(dealer_quote_pdf() + f"\n%reply-{n}".encode())
+        (tmp_path / (f.name + ".json")).write_text(json.dumps(meta))
+    r = client.post("/api/ingest/run")
+    assert r.status_code == 200, r.text
+    ids = r.json()["document_ids"]
+    replies = list((tmp_path / "outbox").glob("*.json"))
+    assert len(replies) == 1
+    reply = json.loads(replies[0].read_text())
+    assert reply["to"] == "rep@kubota.example" and reply["subject"] == "RE: DQP Quote SVL75"
+    assert reply["messageId"] == "AAMkAD-1" and len(reply["documents"]) == 2
+    assert {d["link"] for d in reply["documents"]} == {f"http://quotes.example:8080/documents/{i}" for i in ids}
+    assert "Open this quote" in reply["body"] and reply["documents"][0]["total"] is not None
+
+    # reprocessing later does not reply again
+    client.post(f"/api/documents/{ids[0]}/reprocess")
+    replies[0].unlink()
+    from app.ingestion.reply import maybe_write_reply
+    with SessionLocal() as s:
+        assert maybe_write_reply(s, s.get(Document, ids[0])) is None
+
+
+def test_no_reply_without_a_sender(client, tmp_path, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "inbox_dir", str(tmp_path))
+    monkeypatch.setattr(get_settings(), "inbox_settle_seconds", 0)
+    (tmp_path / "plain.pdf").write_bytes(dealer_quote_pdf() + b"\n%reply-3")
+    assert client.post("/api/ingest/run").status_code == 200
+    assert not (tmp_path / "outbox").exists()

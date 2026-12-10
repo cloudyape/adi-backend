@@ -225,6 +225,7 @@ def run_ingestion_once() -> dict:
         for k in ("files", "duplicates", "waiting", "unsupported", "documents"):
             stats[k] += folder[k]
         stats["document_ids"] += folder["document_ids"]
+        stats["in_progress"] = _inbox_in_progress()
         for doc_id in folder["document_ids"]:  # queued now: a Graph failure below must not strand them
             enqueue(doc_id)
     if graph_ready:
@@ -246,6 +247,18 @@ def run_ingestion_once() -> dict:
             for doc_id in mail["document_ids"]:
                 enqueue(doc_id)
     return stats
+
+
+def _inbox_in_progress() -> int:
+    """Quotes from the inbox folder still waiting or being read (the poller may have picked them up already)."""
+    from sqlalchemy import func, select
+
+    from app.models import Document
+    from app.schemas import DocStatus
+
+    with session_scope() as session:
+        return session.scalar(select(func.count(Document.id)).where(
+            Document.source == "sharepoint", Document.status.in_([DocStatus.RECEIVED, DocStatus.PROCESSING]))) or 0
 
 
 def _poll_loop() -> None:

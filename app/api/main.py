@@ -461,11 +461,12 @@ class DealerIn(BaseModel):
     aliases: list[str] = []
     region: str | None = None
     cebdm: str | None = None
+    number: str | None = None
 
 
 def _dealer_out(d: Dealer) -> dict:
     return {"id": d.id, "name": d.name, "phones": d.phones, "domains": d.domains, "aliases": d.aliases,
-            "region": d.region, "cebdm": d.cebdm, "source": d.source}
+            "region": d.region, "cebdm": d.cebdm, "number": d.number, "source": d.source}
 
 
 @app.get("/api/dealers")
@@ -487,6 +488,7 @@ def upsert_dealer(body: DealerIn, session: Session = Depends(get_session)) -> di
     d.domains = sorted({x.strip().lower().removeprefix("www.") for x in body.domains if x.strip()})
     d.aliases = sorted({a.strip() for a in body.aliases if a.strip()})
     d.region, d.cebdm = (body.region or "").strip() or None, (body.cebdm or "").strip() or None
+    d.number = (body.number or "").strip() or None
     session.commit()
     return _dealer_out(d)
 
@@ -499,6 +501,22 @@ def delete_dealer(dealer_id: int, session: Session = Depends(get_session)) -> di
     session.delete(d)
     session.commit()
     return {"deleted": dealer_id}
+
+
+@app.get("/api/export/all-data.xlsx")
+def export_all_data(request: Request, status: list[str] = Query(default=[]), session: Session = Depends(get_session),
+                    user: User = Depends(current_user)) -> Response:
+    """Every field in the client's Field List layout: Quotes, Line items, Discounts, Fees & taxes, Field guide, NSP rules."""
+    from urllib.parse import urlsplit
+
+    from app import client_export
+
+    ref = urlsplit(request.headers.get("referer") or "")
+    base = f"{ref.scheme}://{ref.netloc}" if ref.scheme and ref.netloc else str(request.base_url)
+    owner = None if user.is_admin else user.id  # a worker gets only the quotes they uploaded
+    return Response(client_export.all_data(session, base, status or None, owner_id=owner),
+                    media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="All quote data.xlsx"'})
 
 
 @app.get("/api/export/quotes.xlsx")

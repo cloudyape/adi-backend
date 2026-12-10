@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     # --- Inbox folder: quotes a Power Automate flow saves from Outlook to SharePoint, synced to this machine ---
     inbox_dir: str | None = None  # the synced "ADI Inbox" folder as mounted in the container, e.g. /inbox
     inbox_poll_seconds: int = 60  # how often the folder is checked (0 = only when "Fetch from Outlook" is clicked)
+    inbox_reply: bool = True  # write a reply file (outbox/) for the reply flow once an emailed quote is read
+    public_url: str = "http://localhost:8080"  # the app's address, for links in replies
     inbox_settle_seconds: int = 10  # a file must be unchanged this long before it is read (still syncing otherwise)
 
     # --- Azure AI Document Intelligence (the only paid engine; tiers 3-5) ---

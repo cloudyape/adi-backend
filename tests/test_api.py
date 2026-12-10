@@ -192,3 +192,28 @@ def test_ktc_export_lists_lines_without_a_model_under_options(client):
     with session_scope() as s:
         row = next(r for r in export.rows(s, "http://x") if r["Document ID"] == doc_id)
     assert row["Options"] == "Tel, Gobhi, Aalu" and row["Options Total"] == 76 and row["Model"] is None
+
+
+def test_all_data_export_has_every_field(client):
+    import io
+
+    import openpyxl
+    from tests.samples import dealer_quote_pdf
+
+    client.post("/api/documents/upload", files={"files": ("all_data.pdf", dealer_quote_pdf() + b"\n%alldata", "application/pdf")})
+    r = client.get("/api/export/all-data.xlsx")
+    assert r.status_code == 200
+    wb = openpyxl.load_workbook(io.BytesIO(r.content))
+    assert wb.sheetnames == ["Quotes", "Line items", "Discounts", "Fees & taxes", "Field guide", "NSP rules"]
+    groups = [c.value for c in wb["Quotes"][1]]
+    head = [c.value for c in wb["Quotes"][2]]
+    assert groups[0] == "Document" and "Calculated" in groups and "Quality (critical fields)" in groups
+    for col in ("Source file", "Document type", "Quote / document date", "Dealer name", "Dealer ID", "Customer state",
+                "Trade payoff", "Cash vs. finance", "Net Selling Price", "Out-the-door price", "Competitor mentioned",
+                "Trusted (all critical confirmed)", "Salesperson", "Link"):
+        assert col in head, col
+    rows = [[c.value for c in row] for row in wb["Quotes"].iter_rows(min_row=3)]
+    mine = next(r for r in rows if r[head.index("Source file")] == "all_data.pdf")
+    assert mine[head.index("Net Selling Price")] is not None and mine[head.index("Out-the-door price")] is not None
+    items = [c.value for c in wb["Line items"][1]]
+    assert "Line type" in items and "Selling price per line" in items and wb["Line items"].max_row >= 2

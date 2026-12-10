@@ -131,7 +131,15 @@ def process_document(session: Session, doc_id: int, orchestrator: Orchestrator |
     each quote is processed as a child document: through `enqueue` (background worker) when given, else inline."""
     data, version = settings_store.active_data(session)
     with tuning.use(data):
-        return _process_document(session, doc_id, orchestrator, enqueue, version)
+        doc = _process_document(session, doc_id, orchestrator, enqueue, version)
+    if doc.source == "sharepoint" and (doc.status != DocStatus.FAILED or (doc.error or "").startswith(UNREADABLE)):
+        try:
+            from app.ingestion.reply import maybe_write_reply
+
+            maybe_write_reply(session, doc)
+        except Exception:  # noqa: BLE001 - a reply problem never fails the quote
+            log.exception("reply for document %s failed", doc.id)
+    return doc
 
 
 def _process_document(session: Session, doc_id: int, orchestrator: Orchestrator | None,

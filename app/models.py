@@ -26,6 +26,7 @@ class Email(Base):
     sender: Mapped[str | None] = mapped_column(String(320))
     received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     body_preview: Mapped[str | None] = mapped_column(Text)
+    replied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # reply file written
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
     documents: Mapped[list[Document]] = relationship(back_populates="email")
@@ -301,6 +302,7 @@ class Dealer(Base):
     aliases: Mapped[list] = mapped_column(JSONType, default=list)  # other spellings seen on documents
     region: Mapped[str | None] = mapped_column(String(64))  # Sales Region in reports, e.g. Southeast
     cebdm: Mapped[str | None] = mapped_column(String(128))  # the CE business development manager for the dealer
+    number: Mapped[str | None] = mapped_column(String(64))  # Kubota dealer entity number (Dealer Master)
     source: Mapped[str] = mapped_column(String(16), default="manual")  # manual | learned
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
