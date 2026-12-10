@@ -476,8 +476,15 @@ def calculate(data: dict, is_machine) -> dict:
     dealer_fees = by_cat.get("Dealer fee", 0) + sum(u["selling_price"] or 0 for u in units if u["type"] == "Fee")
     otd = None if nsp is None else nsp + warranty + dealer_fees + by_cat.get("Card processing fee", 0) + \
         by_cat.get("Government fee & tax", 0)
+    nsp_fees = None if nsp is None else nsp + dealer_fees
+    entered = {k: data.get(k) for k in ("net_selling_price", "nsp_with_dealer_fees", "out_the_door_price")}
+    if any(v is not None for v in entered.values()):  # a reviewer's values win over the calculation
+        nsp = entered["net_selling_price"] if entered["net_selling_price"] is not None else nsp
+        nsp_fees = entered["nsp_with_dealer_fees"] if entered["nsp_with_dealer_fees"] is not None else nsp_fees
+        otd = entered["out_the_door_price"] if entered["out_the_door_price"] is not None else otd
+        basis = "entered by a reviewer"
     return {
-        "units": units, "equipment": _r(equip_total) if equipment else None, "nsp": _r(nsp), "nsp_with_dealer_fees": _r(None if nsp is None else nsp + dealer_fees),
+        "units": units, "equipment": _r(equip_total) if equipment else None, "nsp": _r(nsp), "nsp_with_dealer_fees": _r(nsp_fees),
         "otd": _r(otd), "nsp_basis": basis, "discounts": discounts, "fees": fees,
         "dealer_discounts": _r(sum(d["amount"] for d in discounts if d.get("funding") == "Dealer" and d.get("nsp") == "Subtract")),
         "kubota_discounts": _r(sum(d["amount"] for d in discounts if d.get("funding") == "Kubota" and d.get("nsp") == "Subtract")),

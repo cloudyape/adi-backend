@@ -241,3 +241,10 @@ def test_document_page_gets_the_client_view(client=None):
     assert [g["group"] for g in view["groups"]][:3] == ["Document", "Dealer & customer", "Equipment"]
     assert set(view["quality"]) >= {"Document type", "Customer state", "Net Selling Price", "Out-the-door price"}
     assert isinstance(view["issues"], list) and "discounts" in view and "fees" in view
+
+
+def test_entered_prices_win_over_the_calculation():
+    data = {"line_items": [{"model": "SVL75-3", "quantity": 1, "base_price": 50000.0}],
+            "net_selling_price": 48000.0, "out_the_door_price": 51000.0}
+    c = pricing.calculate(data, is_machine)
+    assert (c["nsp"], c["otd"], c["nsp_with_dealer_fees"], c["nsp_basis"]) == (48000.0, 51000.0, 50000.0, "entered by a reviewer")

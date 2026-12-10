@@ -87,7 +87,7 @@ def quote_sheets(data: dict, *, source: str, pages: str | None, status: str, err
     G("Document", "Quote / document date", data.get("document_date"))
     G("Document", "Quote / document number", data.get("document_number"))
     G("Dealer & customer", "Dealer name", vendor.get("name"))
-    G("Dealer & customer", "Dealer ID", dealer_id)
+    G("Dealer & customer", "Dealer ID", data.get("dealer_id") or dealer_id)
     G("Dealer & customer", "Customer state", buyer.get("state"))
     G("Dealer & customer", "Customer name", buyer.get("name"))
     G("Dealer & customer", "Salesperson", data.get("salesperson") or cf.get("salesperson"))
@@ -133,7 +133,7 @@ def quote_sheets(data: dict, *, source: str, pages: str | None, status: str, err
         G("Quality (critical fields)", f"{field} – quality", state)
     G("Quality (critical fields)", "Trusted (all critical confirmed)",
       "No (not a pricing document)" if excluded else "Yes" if all(s == pricing.CONFIRMED for s in states.values()) else "No")
-    G("Context", "Won / lost status", None)  # from Kubota's retail records, when provided
+    G("Context", "Won / lost status", data.get("won_lost"))
     G("Context", "Competitor mentioned", data.get("competitor"))
     O = "Other extracted fields"
     for label, k in (("Valid until", "valid_until"), ("PO number", "po_number"), ("Currency", "currency"),

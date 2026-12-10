@@ -124,3 +124,8 @@ class ExtractedDocument(BaseModel):
     finance_program_code: str | None = Field(None, description="Kubota Credit program code, e.g. RFB-2026-C04-R4")
     program_numbers: list[str] = Field(default_factory=list, description="Kubota program / bulletin numbers printed")
     competitor: str | None = Field(None, description="Competing brand / model mentioned on the quote")
+    dealer_id: str | None = Field(None, description="Kubota dealer entity number, when entered on the quote")
+    won_lost: str | None = Field(None, description="Won or Lost, when known")
+    net_selling_price: float | None = Field(None, description="Net Selling Price entered by a reviewer (else calculated)")
+    nsp_with_dealer_fees: float | None = Field(None, description="NSP incl. dealer fees entered by a reviewer (else calculated)")
+    out_the_door_price: float | None = Field(None, description="Out-the-door price entered by a reviewer (else calculated)")
